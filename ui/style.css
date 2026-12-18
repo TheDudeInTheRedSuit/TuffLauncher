@@ -310,3 +310,27 @@ svg { width: 18px; height: 18px; display: block; flex: none; }
 .block-choice:hover { background: var(--surface-2); }
 .block-choice.on { border-color: var(--accent); background: var(--accent-soft); }
 .block-choice canvas { width: 44px; height: 44px; }
+
+/* ---------- updates ---------- */
+.browse-row { display: flex; gap: 10px; margin: 24px 0 12px; align-items: stretch; }
+.browse-row .browse-bar { flex: 1; margin: 0; min-width: 0; }
+.update-btn { border-radius: var(--radius-lg); padding: 0 16px; }
+.update-btn svg { width: 16px; height: 16px; }
+.badge { background: var(--on-accent); color: var(--accent); border-radius: 999px; padding: 1px 7px;
+  font-size: 12px; font-weight: 700; }
+.update-tag { display: inline-flex; align-items: center; gap: 4px; font-size: 11px; font-weight: 600;
+  color: var(--accent-text); background: var(--accent-soft); padding: 3px 8px; border-radius: 999px;
+  max-width: 180px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.update-tag svg { width: 12px; height: 12px; }
+.mc-latest { display: flex; align-items: center; gap: 6px; }
+.mc-latest svg { width: 14px; height: 14px; color: var(--accent-text); }
+
+.version-plan { margin-top: 10px; padding: 14px; border-radius: var(--radius-lg); background: var(--surface);
+  border: 1px solid var(--border); border-left: 3px solid var(--accent); }
+.vp-title { font-weight: 700; font-size: 15px; }
+.vp-title span { font-weight: 400; color: var(--muted); font-size: 12px; margin-left: 6px; }
+.version-plan ul { list-style: none; padding: 0; margin: 10px 0; display: flex; flex-direction: column; gap: 6px; }
+.version-plan li { display: flex; gap: 8px; font-size: 13px; line-height: 1.4; }
+.version-plan li svg { width: 15px; height: 15px; margin-top: 2px; }
+.version-plan li.good svg { color: var(--accent-text); }
+.version-plan li.warn svg { color: var(--danger); }

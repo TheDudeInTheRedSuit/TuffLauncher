@@ -82,6 +82,18 @@ def versions_by_hash(hashes: list[str]) -> dict:
     return net.post_json(f"{API}/version_files", {"hashes": hashes, "algorithm": "sha512"})
 
 
+def newest_for_files(hashes: list[str], mc_version: str, loader: str | None) -> dict:
+    """For each installed file (by SHA-512), the newest version of the same
+    project that works with this Minecraft version (and loader, for mods).
+    Files with no such version are left out of the answer."""
+    if not hashes:
+        return {}
+    body = {"hashes": hashes, "algorithm": "sha512", "game_versions": [mc_version]}
+    if loader:
+        body["loaders"] = loaders_for(loader)
+    return net.post_json(f"{API}/version_files/update", body)
+
+
 def get_projects(project_ids: list[str]) -> list[dict]:
     if not project_ids:
         return []

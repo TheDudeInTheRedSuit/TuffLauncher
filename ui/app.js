@@ -42,6 +42,7 @@ const ICONS = {
   check: svg(`<path d="M20 6 9 17l-5-5"/>`),
   pencil: svg(`<path d="M17 3a2.85 2.83 0 1 1 4 4L7.5 20.5 2 22l1.5-5.5Z"/>`),
   layers: svg(`<path d="m12.83 2.18a2 2 0 0 0-1.66 0L2.6 6.08a1 1 0 0 0 0 1.83l8.58 3.91a2 2 0 0 0 1.66 0l8.58-3.9a1 1 0 0 0 0-1.83Z"/><path d="m22 17.65-9.17 4.16a2 2 0 0 1-1.66 0L2 17.65M22 12.65l-9.17 4.16a2 2 0 0 1-1.66 0L2 12.65"/>`),
+  refresh: svg(`<path d="M21 12a9 9 0 0 0-9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/><path d="M3 12a9 9 0 0 0 9 9 9.75 9.75 0 0 0 6.74-2.74L21 16"/><path d="M16 16h5v5"/>`),
   file: svg(`<path d="M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z"/><path d="M14 2v4a2 2 0 0 0 2 2h4"/>`),
 };
 
@@ -297,9 +298,12 @@ async function instancePage() {
         </div>
       </div>
 
-      <div class="browse-bar" data-action="browse" data-id="${esc(id)}" data-type="${tab}">
-        ${ICONS.search}<strong>Browse content</strong>
-        <span class="muted">Mods, shaders, resource packs and modpacks from Modrinth</span>
+      <div class="browse-row">
+        <div class="browse-bar" data-action="browse" data-id="${esc(id)}" data-type="${tab}">
+          ${ICONS.search}<strong>Browse content</strong>
+          <span class="muted">Mods, shaders, resource packs and modpacks from Modrinth</span>
+        </div>
+        <button class="btn update-btn" id="update-btn" disabled>${ICONS.refresh} Checking…</button>
       </div>
 
       <div class="list-head">
@@ -322,17 +326,68 @@ function contentRow(instanceId, type, item) {
   const sub = item.version_number ? `${item.version_number} · ${item.file}` : item.file;
   const data = `data-id="${esc(instanceId)}" data-type="${type}" data-file="${esc(item.file)}"`;
   return `
-    <div class="mod-row ${item.enabled ? "" : "off"}">
+    <div class="mod-row ${item.enabled ? "" : "off"}" data-row-file="${esc(item.file)}">
       ${modIcon(item.icon_url, item.title)}
       <div class="mod-text">
         <div class="mod-title">${esc(item.title)}</div>
         <div class="mod-sub">${esc(sub)}</div>
       </div>
+      <span class="update-slot"></span>
       <button class="switch ${item.enabled ? "on" : ""}" data-action="toggle-content" ${data}
               data-enabled="${item.enabled}" title="${item.enabled ? "Disable" : "Enable"}"></button>
       <button class="icon-btn danger" data-action="delete-content" ${data}
               data-title="${esc(item.title)}" title="Delete">${ICONS.trash}</button>
     </div>`;
+}
+
+// --- update checking ---
+
+// Results of "which files have updates", per instance. Kept for a few
+// minutes so flicking between tabs doesn't ask Modrinth every time.
+const updateChecks = new Map(); // instance id -> {time, list}
+const updatingInstances = new Set();
+const UPDATE_CHECK_MINUTES = 5;
+
+function forgetUpdates(instanceId) {
+  updateChecks.delete(instanceId);
+}
+
+afterRender.instance = async () => {
+  const id = state.view.id;
+  let entry = updateChecks.get(id);
+  if (!entry || Date.now() - entry.time > UPDATE_CHECK_MINUTES * 60000) {
+    try {
+      entry = { time: Date.now(), list: await api("check_updates", id) };
+      updateChecks.set(id, entry);
+    } catch {
+      entry = null;
+    }
+  }
+  if (state.view.name !== "instance" || state.view.id !== id) return;
+  drawUpdateButton(id, entry);
+};
+
+function drawUpdateButton(id, entry) {
+  const button = $("#update-btn");
+  if (!button) return;
+  if (updatingInstances.has(id)) {
+    button.outerHTML = `<button class="btn update-btn" id="update-btn" disabled>${ICONS.refresh} Updating…</button>`;
+  } else if (!entry) {
+    button.outerHTML = `<button class="btn update-btn" id="update-btn" disabled title="Couldn't reach Modrinth">${ICONS.refresh} Can't check</button>`;
+  } else if (!entry.list.length) {
+    button.outerHTML = `<button class="btn update-btn" id="update-btn" disabled>${ICONS.check} Up to date</button>`;
+  } else {
+    const names = entry.list.map(u => `${u.title} ${u.current || ""} → ${u.new}`).join("\n");
+    button.outerHTML = `<button class="btn btn-primary update-btn" id="update-btn" data-action="update-all" data-id="${esc(id)}"
+      title="${esc(names)}">${ICONS.download} Update all <span class="badge">${entry.list.length}</span></button>`;
+  }
+  // Mark the rows on this tab that have an update.
+  for (const update of entry?.list || []) {
+    const slot = document.querySelector(`[data-row-file="${CSS.escape(update.file)}"] .update-slot`);
+    if (slot && update.type === state.view.tab) {
+      slot.innerHTML = `<span class="update-tag" title="New version: ${esc(update.new)}">${ICONS.download} ${esc(update.new)}</span>`;
+    }
+  }
 }
 
 // ---------- browse page (Modrinth search) ----------
@@ -997,6 +1052,12 @@ async function openInstanceSettings(id) {
     <div class="field"><label>Java arguments</label><input class="input" id="is-jvm" value="${esc(s.jvm_args)}" placeholder="Leave empty to use Prism's defaults"></div>
 
     <div class="field">
+      <label>Minecraft version</label>
+      <div id="is-mc-box" class="fine">Currently ${esc(inst.mc_version)}. Looking for newer versions…</div>
+      <div id="is-mc-plan"></div>
+    </div>
+
+    <div class="field">
       <label>Your defaults</label>
       <div class="row">
         <button class="btn btn-small" id="is-apply-options" ${status?.options.saved ? "" : "disabled"}>Reset to my Minecraft settings</button>
@@ -1023,6 +1084,7 @@ async function openInstanceSettings(id) {
     } catch (e) { showError(e); }
   }
 
+  setUpVersionChange(modal, inst);
   $("#is-apply-options", modal).onclick = () => applyDefaults(true, false);
   $("#is-apply-config", modal).onclick = () => applyDefaults(false, true);
   async function iconChanged(updated) {
@@ -1250,6 +1312,66 @@ async function openIconMaker({ onSave, onUpload }) {
   } catch (error) {
     $("#im-blocks", modal).innerHTML = `<div class="fine">Couldn't load block pictures: ${esc(error.message)}. You can still upload an image.</div>`;
   }
+}
+
+// --- moving an instance to a newer Minecraft version ---
+
+async function setUpVersionChange(modal, inst) {
+  const box = $("#is-mc-box", modal);
+  let releases;
+  try { releases = await api("minecraft_versions", false); } catch { box.textContent = "Couldn't load versions."; return; }
+
+  // The list is newest first, so everything before the current version is newer.
+  const index = releases.findIndex(v => v.version === inst.mc_version);
+  const newer = index === -1 ? releases : releases.slice(0, index);
+  if (!newer.length) {
+    box.innerHTML = `${ICONS.check} Minecraft ${esc(inst.mc_version)} is the newest release.`;
+    box.classList.add("mc-latest");
+    return;
+  }
+  box.classList.remove("fine");
+  box.innerHTML = `
+    <div class="row">
+      <select class="input" id="is-mc">${newer.map(v => `<option value="${esc(v.version)}">${esc(v.version)}</option>`).join("")}</select>
+      <button class="btn" id="is-mc-check">Check mods</button>
+    </div>
+    <div class="fine" style="margin-top:6px">Currently ${esc(inst.mc_version)}. Pick a version and check what happens to your mods first.</div>`;
+  const plan = $("#is-mc-plan", modal);
+  $("#is-mc", modal).onchange = () => { plan.innerHTML = ""; };
+  $("#is-mc-check", modal).onclick = async () => {
+    const mc = $("#is-mc", modal).value;
+    plan.innerHTML = `<div class="spinner"></div>`;
+    try {
+      plan.innerHTML = versionPlanHtml(inst, await api("plan_version_change", inst.id, mc));
+      $("#is-mc-go", modal).onclick = () => {
+        closeAllModals();
+        startTask("change_version", [inst.id, mc], { kind: "version", instanceId: inst.id });
+      };
+    } catch (e) {
+      plan.innerHTML = `<div class="error-text">${esc(e.message)}</div>`;
+    }
+  };
+}
+
+function versionPlanHtml(inst, plan) {
+  const names = list => list.map(esc).join(", ");
+  const lines = [];
+  if (plan.pack) lines.push(`<li class="good">${ICONS.layers}<span><b>${esc(plan.pack.name)} ${esc(plan.pack.current || "")} → ${esc(plan.pack.new)}</b> (the modpack is replaced with its version for ${esc(plan.mc_version)})</span></li>`);
+  const yours = plan.pack ? " you added" : "";
+  if (plan.update.length) lines.push(`<li class="good">${ICONS.check}<span><b>${plural(plan.update.length, "file")}${yours} will update:</b> ${names(plan.update.map(u => u.title))}</span></li>`);
+  if (plan.ready.length) lines.push(`<li class="good">${ICONS.check}<span><b>${plural(plan.ready.length, "file")}${yours} already work:</b> ${names(plan.ready)}</span></li>`);
+  if (plan.disable.length) lines.push(`<li class="warn">${ICONS.x}<span><b>${plural(plan.disable.length, "mod")} ${plan.disable.length === 1 ? "has" : "have"} no ${esc(plan.mc_version)} version yet and will be turned off:</b> ${names(plan.disable)}</span></li>`);
+  if (plan.unknown.length) lines.push(`<li class="warn">${ICONS.x}<span><b>Not from Modrinth, so they can't be checked and will be turned off:</b> ${names(plan.unknown)}</span></li>`);
+  if (plan.keep.length) lines.push(`<li>${ICONS.layers}<span><b>Stay as they are</b> (packs usually still work): ${names(plan.keep)}</span></li>`);
+  const loader = plan.pack ? "" : plan.loader_version ? `${esc(plan.loader_name)} ${esc(plan.loader_version)} · ` : "";
+  return `
+    <div class="version-plan">
+      <div class="vp-title">${esc(inst.mc_version)} → ${esc(plan.mc_version)} <span>${loader}Minecraft ${esc(plan.mc_version)}</span></div>
+      ${lines.length ? `<ul>${lines.join("")}</ul>` : `<p class="fine">No mods, packs or shaders to update.</p>`}
+      ${plan.pack ? `<p class="fine">Mods that are part of the modpack come from the new pack version. Only files you added yourself are listed above.</p>` : ""}
+      <p class="fine">Old files are kept in the instance's tuff-backups folder. Worlds opened in ${esc(plan.mc_version)} can't be opened in older versions, so back up worlds you care about.</p>
+      <button class="btn btn-primary" id="is-mc-go">${ICONS.download} Move to ${esc(plan.mc_version)}</button>
+    </div>`;
 }
 
 // --- add presets to an existing instance ---
@@ -1500,12 +1622,31 @@ function installSummary(result) {
   return message;
 }
 
+// One readable sentence about what an update or version change did.
+function updateSummary({ pack, mc_version, updated, disabled, failed, added }) {
+  const parts = [];
+  if (pack) parts.push(`Installed ${pack}`);
+  if (mc_version) parts.push(`Now on Minecraft ${mc_version}`);
+  if (updated.length) parts.push(`Updated ${updated.join(", ")}`);
+  if (disabled.length) parts.push(`Turned off ${disabled.join(", ")} (no version for this Minecraft yet)`);
+  if (added.length) parts.push(`Added ${added.join(", ")}`);
+  if (failed.length) parts.push(`Couldn't update ${failed.join(", ")}`);
+  return parts.length ? parts.join(". ") : "Everything was already up to date";
+}
+
 function onTask(task) {
   const kind = taskKinds.get(task.id);
   if (!kind && task.state !== "running") finishedEarly.set(task.id, task);
   const finished = task.state !== "running";
   const viewing = id => ["instance", "browse"].includes(state.view.name) && state.view.id === id;
 
+  if (finished && kind?.instanceId) forgetUpdates(kind.instanceId);
+  if (finished && kind?.kind === "update") updatingInstances.delete(kind.instanceId);
+  if (finished && (kind?.kind === "update" || kind?.kind === "version")) {
+    if (task.state === "done") task.message = updateSummary(task.result);
+    refreshInstances(); // the pack or Minecraft version may have changed
+    if (viewing(kind.instanceId) && state.view.name === "instance") renderMain();
+  }
   if (finished && (kind?.kind === "install" || kind?.kind === "modpack")) {
     installing.delete(kind.projectId);
     const hit = browse.hits.get(kind.projectId);
@@ -1584,13 +1725,21 @@ const actions = {
   "sign-in": () => startTask("sign_in", [], { kind: "sign-in" }),
   "reinstall-prism": () => startTask("reinstall_prism", [], { kind: "prism" }),
 
+  "update-all": el => {
+    const id = el.dataset.id;
+    updatingInstances.add(id);
+    drawUpdateButton(id, updateChecks.get(id));
+    startTask("update_all", [id], { kind: "update", instanceId: id });
+  },
   "toggle-content": async el => {
     const { id, type, file } = el.dataset;
+    forgetUpdates(id);
     await api("set_content_enabled", id, type, file, el.dataset.enabled !== "true").catch(showError);
     renderMain();
   },
   "delete-content": async el => {
     const { id, type, file, title } = el.dataset;
+    forgetUpdates(id);
     if (!await confirmBox(`Delete ${title}?`, `The file ${file} will be deleted from this instance.`)) return;
     await api("delete_content", id, type, file).catch(showError);
     renderMain();

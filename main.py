@@ -11,7 +11,8 @@ from pathlib import Path
 
 import webview
 
-from backend import blocks, content, defaults, instances, modpack, modrinth, paths, presets, prism, settings, versions
+from backend import (blocks, content, defaults, instances, modpack, modrinth, paths, presets, prism,
+                     settings, updates, versions)
 from backend.tasks import TaskRunner, friendly_error
 
 
@@ -203,6 +204,29 @@ class Api:
         """Starts in the background; returns a task id."""
         return self._tasks.start(f"Installing {title}",
                                  lambda report: content.install(instance_id, content_type, [project_id], report))
+
+    # ---------- updates ----------
+
+    @api_call
+    def check_updates(self, instance_id):
+        """Installed files that have a newer version on Modrinth."""
+        return updates.check(instance_id)
+
+    @api_call
+    def update_all(self, instance_id):
+        name = instances.get_instance(instance_id)["name"]
+        return self._tasks.start(f"Updating {name}", lambda report: updates.update_all(instance_id, report))
+
+    @api_call
+    def plan_version_change(self, instance_id, mc_version):
+        """A preview of moving to another Minecraft version (nothing changes yet)."""
+        return updates.plan_version_change(instance_id, mc_version)
+
+    @api_call
+    def change_version(self, instance_id, mc_version):
+        name = instances.get_instance(instance_id)["name"]
+        return self._tasks.start(f"Moving {name} to {mc_version}",
+                                 lambda report: updates.change_version(instance_id, mc_version, report))
 
     @api_call
     def search_any_mods(self, query, offset=0):

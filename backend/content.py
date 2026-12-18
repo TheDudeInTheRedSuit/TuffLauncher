@@ -145,7 +145,9 @@ def _pretty_file_name(file_name: str) -> str:
 
 # ---------- listing, toggling, deleting ----------
 
-def list_content(instance_id: str, content_type: str) -> list[dict]:
+def installed_items(instance_id: str, content_type: str) -> list[dict]:
+    """Every file of this type with its hash and what Modrinth says it is.
+    Used by the list below and by updates.py."""
     with _lock:
         cache = _load_cache(instance_id)
         files = _files(instance_id, content_type)
@@ -160,15 +162,25 @@ def list_content(instance_id: str, content_type: str) -> list[dict]:
     for path in files:
         info = cache["projects"].get(digests[path.name]) or {}
         result.append({
+            "type": content_type,
+            "path": path,
+            "sha512": digests[path.name],
             "file": path.name,
             "enabled": not path.name.endswith(DISABLED),
             "title": info.get("title") or _pretty_file_name(path.name),
             "icon_url": info.get("icon_url"),
             "project_id": info.get("project_id"),
+            "version_id": info.get("version_id"),
             "version_number": info.get("version_number"),
             "on_modrinth": bool(info.get("project_id")),
         })
     return sorted(result, key=lambda m: m["title"].lower())
+
+
+def list_content(instance_id: str, content_type: str) -> list[dict]:
+    # The page doesn't need the path or hash.
+    return [{k: v for k, v in item.items() if k not in ("path", "sha512")}
+            for item in installed_items(instance_id, content_type)]
 
 
 def installed_project_ids(instance_id: str) -> set[str]:
@@ -282,7 +294,7 @@ def install(instance_id: str, content_type: str, project_ids: list[str],
         net.download(file["url"], folder / file_name, sha512=file["hashes"].get("sha512"),
                      sha1=file["hashes"].get("sha1"), on_progress=progress)
         installed.append({"project_id": version["project_id"], "title": title})
-        _remember(instance_id, folder / file_name, file["hashes"].get("sha512"), version, project)
+        remember(instance_id, folder / file_name, file["hashes"].get("sha512"), version, project)
 
     report("Done", 1)
     return {
@@ -292,7 +304,7 @@ def install(instance_id: str, content_type: str, project_ids: list[str],
     }
 
 
-def _remember(instance_id: str, path: Path, sha512: str, version: dict, project: dict) -> None:
+def remember(instance_id: str, path: Path, sha512: str, version: dict, project: dict) -> None:
     """Save what we just installed so the list shows it without asking Modrinth again."""
     with _lock:
         cache = _load_cache(instance_id)

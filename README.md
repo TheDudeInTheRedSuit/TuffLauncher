@@ -38,6 +38,7 @@ GitHub builds `TuffLauncher-macOS.zip`, `TuffLauncher-Windows.exe` and
 | `backend/versions.py` | Minecraft and loader versions (from Prism's meta server) |
 | `backend/modrinth.py` | Modrinth API client |
 | `backend/content.py` | Mods, resource packs and shaders: list, toggle, delete, install (with dependencies) |
+| `backend/updates.py` | Updates installed content, and moves instances to a new Minecraft version |
 | `backend/modpack.py` | Installs Modrinth modpacks (`.mrpack`) into new or existing instances |
 | `backend/defaults.py` | Your default Minecraft settings (`options.txt`) and config folder |
 | `backend/presets.py` | Mod presets: named sets of mods to start instances from |
