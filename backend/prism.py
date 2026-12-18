@@ -150,6 +150,12 @@ def ensure_ready(on_progress=None) -> None:
 
 # ---------- starting Prism ----------
 
+# Set by our packaged app's own Qt (Linux) or AppImage. Prism is a Qt app
+# too, and would try to load our copies of Qt's files instead of its own.
+_OUR_QT_VARIABLES = ("QT_PLUGIN_PATH", "QT_QPA_PLATFORM_PLUGIN_PATH", "QML2_IMPORT_PATH",
+                     "QTWEBENGINEPROCESS_PATH", "QTWEBENGINE_RESOURCES_PATH", "QTWEBENGINE_LOCALES_PATH")
+
+
 def _clean_environment() -> dict:
     """PyInstaller changes LD_LIBRARY_PATH on Linux, which breaks other
     programs we start. It saves the original as LD_LIBRARY_PATH_ORIG."""
@@ -160,12 +166,37 @@ def _clean_environment() -> dict:
             env.pop("LD_LIBRARY_PATH", None)
         else:
             env["LD_LIBRARY_PATH"] = original
+        for name in _OUR_QT_VARIABLES:
+            env.pop(name, None)
     return env
 
 
-def _start(args: list[str]) -> None:
-    command = [str(executable_path()), "--dir", str(paths.prism_data_dir()), *args]
-    log = open(paths.data_dir() / "prism-output.log", "w")
+def _app_bundle() -> Path:
+    return paths.prism_program_dir() / "Prism Launcher.app"
+
+
+def _start(args: list[str], background: bool = False) -> None:
+    """Start Prism with our data folder. background=True keeps Prism from
+    taking focus (only matters on macOS, see below)."""
+    prism_args = ["--dir", str(paths.prism_data_dir()), *args]
+    log_path = paths.data_dir() / "prism-output.log"
+
+    if sys.platform == "darwin":
+        # Start through macOS's `open` so we can use -g (don't activate).
+        # If Prism becomes the active app, macOS can send it a "you were
+        # activated again" event, and Prism answers that by opening its main
+        # window (Application::clickedOnDock). Starting in the background
+        # avoids that. -n starts a fresh copy; if Prism is already running,
+        # that copy hands the launch over to it and quits.
+        command = ["open", "-n", "-a", str(_app_bundle()),
+                   "--stdout", str(log_path), "--stderr", str(log_path), "--args", *prism_args]
+        if background:
+            command.insert(1, "-g")
+        subprocess.run(command, check=True)
+        return
+
+    command = [str(executable_path()), *prism_args]
+    log = open(log_path, "w")
     options = {"stdout": log, "stderr": subprocess.STDOUT, "stdin": subprocess.DEVNULL,
                "env": _clean_environment()}
     # Detach so Prism (and the game) keep running if TuffLauncher closes.
@@ -182,7 +213,9 @@ def launch(instance_id: str, server: str | None = None, world: str | None = None
         args += ["--server", server]
     elif world:
         args += ["--world", world]
-    _start(args)
+    # Signed in: Prism has nothing to show, so keep it in the background.
+    # Not signed in: Prism needs to show its sign-in prompt, so let it come forward.
+    _start(args, background=signed_in_account() is not None)
 
 
 def open_window() -> None:

@@ -2,13 +2,21 @@
 
 import hashlib
 import json
+import ssl
 import urllib.parse
 import urllib.request
 from pathlib import Path
 
+import certifi
+
 # Modrinth asks every app to identify itself with a unique User-Agent.
 USER_AGENT = "TheGuyInTheRedSuit/TuffLauncher/0.1.0"
 TIMEOUT_SECONDS = 30
+
+# Use certifi's list of trusted certificates. Python's default looks wherever
+# OpenSSL was installed on the computer that BUILT the app, which won't exist
+# on a friend's computer, so every download would fail there.
+_SSL = ssl.create_default_context(cafile=certifi.where())
 
 
 class DownloadError(Exception):
@@ -24,14 +32,14 @@ def _request(url: str, data: bytes | None = None, headers: dict | None = None):
 def get_json(url: str, params: dict | None = None):
     if params:
         url = f"{url}?{urllib.parse.urlencode(params)}"
-    with urllib.request.urlopen(_request(url), timeout=TIMEOUT_SECONDS) as response:
+    with urllib.request.urlopen(_request(url), timeout=TIMEOUT_SECONDS, context=_SSL) as response:
         return json.load(response)
 
 
 def post_json(url: str, body):
     data = json.dumps(body).encode()
     request = _request(url, data=data, headers={"Content-Type": "application/json"})
-    with urllib.request.urlopen(request, timeout=TIMEOUT_SECONDS) as response:
+    with urllib.request.urlopen(request, timeout=TIMEOUT_SECONDS, context=_SSL) as response:
         return json.load(response)
 
 
@@ -43,7 +51,7 @@ def download(url: str, destination: Path, sha512: str | None = None, sha1: str |
     partial = destination.with_name(destination.name + ".part")
     hasher512, hasher1 = hashlib.sha512(), hashlib.sha1()
 
-    with urllib.request.urlopen(_request(url), timeout=TIMEOUT_SECONDS) as response, \
+    with urllib.request.urlopen(_request(url), timeout=TIMEOUT_SECONDS, context=_SSL) as response, \
             open(partial, "wb") as out:
         total = int(response.headers.get("Content-Length") or 0)
         done = 0
@@ -66,9 +74,16 @@ def download(url: str, destination: Path, sha512: str | None = None, sha1: str |
     return destination
 
 
-def file_sha512(path: Path) -> str:
-    hasher = hashlib.sha512()
+def _file_hash(path: Path, hasher) -> str:
     with open(path, "rb") as f:
         while chunk := f.read(1024 * 1024):
             hasher.update(chunk)
     return hasher.hexdigest()
+
+
+def file_sha512(path: Path) -> str:
+    return _file_hash(path, hashlib.sha512())
+
+
+def file_sha1(path: Path) -> str:
+    return _file_hash(path, hashlib.sha1())

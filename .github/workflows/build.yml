@@ -1,0 +1,81 @@
+# Builds TuffLauncher for macOS, Windows and Linux.
+#
+# Runs when you push a tag like v0.1.0 (and attaches the files to a GitHub
+# Release), or by hand from the Actions tab ("Run workflow"), in which case
+# the files are under the run's "Artifacts".
+
+name: Build
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: write  # needed to create the release
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-latest      # Apple Silicon
+            name: macOS
+          - os: windows-latest
+            name: Windows
+          - os: ubuntu-22.04      # older Linux = AppImage runs on more distros
+            name: Linux
+    runs-on: ${{ matrix.os }}
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      # Qt needs these present for PyInstaller to inspect it.
+      - name: Install Linux libraries
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y libegl1 libgl1 libxkbcommon-x11-0 libxcb-cursor0 libfuse2
+
+      - name: Install Python packages
+        shell: bash
+        run: |
+          pip install -r requirements.txt pyinstaller pillow
+          # Linux uses Qt's web view (GTK's can't be bundled)
+          if [ "$RUNNER_OS" = "Linux" ]; then pip install "pywebview[qt]"; fi
+
+      - name: Build
+        run: pyinstaller --noconfirm TuffLauncher.spec
+
+      - name: Package (macOS)
+        if: runner.os == 'macOS'
+        run: ditto -c -k --keepParent dist/TuffLauncher.app TuffLauncher-macOS.zip
+
+      - name: Package (Windows)
+        if: runner.os == 'Windows'
+        run: Move-Item dist/TuffLauncher.exe TuffLauncher-Windows.exe
+
+      - name: Package (Linux)
+        if: runner.os == 'Linux'
+        run: bash packaging/make-appimage.sh
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: TuffLauncher-${{ matrix.name }}
+          path: |
+            TuffLauncher-macOS.zip
+            TuffLauncher-Windows.exe
+            TuffLauncher-Linux-*.AppImage
+          if-no-files-found: error
+
+      - name: Attach to release
+        if: startsWith(github.ref, 'refs/tags/')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            TuffLauncher-macOS.zip
+            TuffLauncher-Windows.exe
+            TuffLauncher-Linux-*.AppImage

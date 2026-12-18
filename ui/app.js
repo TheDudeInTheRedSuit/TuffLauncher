@@ -40,8 +40,9 @@ const ICONS = {
   down: svg(`<path d="m6 9 6 6 6-6"/>`),
   download: svg(`<path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4M7 10l5 5 5-5M12 15V3"/>`),
   check: svg(`<path d="M20 6 9 17l-5-5"/>`),
-  server: svg(`<rect x="2" y="2" width="20" height="8" rx="2"/><rect x="2" y="14" width="20" height="8" rx="2"/><path d="M6 6h.01M6 18h.01"/>`),
-  globe: svg(`<circle cx="12" cy="12" r="10"/><path d="M2 12h20M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z"/>`),
+  pencil: svg(`<path d="M17 3a2.85 2.83 0 1 1 4 4L7.5 20.5 2 22l1.5-5.5Z"/>`),
+  layers: svg(`<path d="m12.83 2.18a2 2 0 0 0-1.66 0L2.6 6.08a1 1 0 0 0 0 1.83l8.58 3.91a2 2 0 0 0 1.66 0l8.58-3.9a1 1 0 0 0 0-1.83Z"/><path d="m22 17.65-9.17 4.16a2 2 0 0 1-1.66 0L2 17.65M22 12.65l-9.17 4.16a2 2 0 0 1-1.66 0L2 12.65"/>`),
+  file: svg(`<path d="M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z"/><path d="M14 2v4a2 2 0 0 0 2 2h4"/>`),
 };
 
 // Fill every element that has data-icon="name" with that icon.
@@ -56,9 +57,9 @@ function instanceIcon(instance, extraClass = "inst-icon") {
   return `<div class="letter-icon">${esc(letter)}</div>`;
 }
 
-function modIcon(url, title) {
-  if (url) return `<img class="mod-icon" src="${esc(url)}" alt="" loading="lazy">`;
-  return `<div class="mod-icon letter-icon">${esc((title || "?").charAt(0).toUpperCase())}</div>`;
+function modIcon(url, title, extraClass = "") {
+  if (url) return `<img class="mod-icon ${extraClass}" src="${esc(url)}" alt="" loading="lazy">`;
+  return `<div class="mod-icon letter-icon ${extraClass}">${esc((title || "?").charAt(0).toUpperCase())}</div>`;
 }
 
 function timeAgo(ms) {
@@ -69,6 +70,10 @@ function timeAgo(ms) {
   const hours = Math.round(minutes / 60);
   if (hours < 24) return `Played ${hours} h ago`;
   return `Played ${Math.round(hours / 24)} days ago`;
+}
+
+function shortDate(seconds) {
+  return seconds ? new Date(seconds * 1000).toLocaleDateString() : "";
 }
 
 function shortNumber(n) {
@@ -82,17 +87,33 @@ function debounce(fn, ms) {
   return (...args) => { clearTimeout(timer); timer = setTimeout(() => fn(...args), ms); };
 }
 
+function plural(n, word) {
+  return `${n} ${word}${n === 1 ? "" : "s"}`;
+}
+
 // ---------- app state ----------
 
 const state = {
   instances: [],
   settings: null,
   account: null,
-  view: { name: "home" },  // home | instance | browse | settings
-  installing: new Set(),   // Modrinth project ids being installed right now
+  presets: [],
+  // home | instance {id, tab} | browse {id, type} | settings {section}
+  view: { name: "home" },
 };
 
 const findInstance = id => state.instances.find(i => i.id === id);
+
+// Modrinth project types we show, with their labels.
+const CONTENT_LABELS = { mod: "Mods", resourcepack: "Resource packs", shader: "Shaders", modpack: "Modpacks" };
+const SINGULAR = { mod: "mod", resourcepack: "resource pack", shader: "shader pack", modpack: "modpack" };
+
+// Which tabs to show. Vanilla instances can't run mods, and modpacks only
+// appear when browsing (installing one replaces the instance's content).
+function contentTabs(instance, browsing) {
+  const types = browsing ? ["mod", "shader", "resourcepack", "modpack"] : ["mod", "resourcepack", "shader"];
+  return instance.loader === "vanilla" ? types.filter(t => t !== "mod") : types;
+}
 
 // ---------- theme ----------
 
@@ -145,6 +166,10 @@ const afterRender = {};
 async function refreshInstances() {
   state.instances = await api("list_instances");
   renderTabs();
+}
+
+async function refreshPresets() {
+  state.presets = await api("list_presets");
 }
 
 // ---------- left sidebar ----------
@@ -209,7 +234,7 @@ async function homePage() {
       ${items.length ? `<div class="card-grid">${cards}</div>` : `
         <div class="empty">
           <p>Nothing here yet. Add servers, worlds and instances in Settings.</p>
-          <button class="btn" data-action="go-settings">Open Settings</button>
+          <button class="btn" data-action="go-settings" data-section="home">Open Settings</button>
         </div>`}
     </div>`;
 }
@@ -246,9 +271,16 @@ function homeCard(item) {
 
 async function instancePage() {
   const id = state.view.id;
-  const [inst, mods] = await Promise.all([api("get_instance", id), api("list_mods", id)]);
+  const inst = await api("get_instance", id);
+  const tabs = contentTabs(inst, false);
+  const tab = tabs.includes(state.view.tab) ? state.view.tab : tabs[0];
+  state.view.tab = tab;
+  const [items] = await Promise.all([api("list_content", id, tab), refreshPresets()]);
+
   const loader = inst.loader === "vanilla" ? "Vanilla" : `${inst.loader_name} ${inst.loader_version}`;
-  const enabledCount = mods.filter(m => m.enabled).length;
+  const pack = inst.modpack ? ` · ${esc(inst.modpack.name)} ${esc(inst.modpack.version || "")}` : "";
+  const enabledCount = items.filter(m => m.enabled).length;
+  const word = SINGULAR[tab];
 
   return `
     <div class="page">
@@ -256,7 +288,7 @@ async function instancePage() {
         <div class="big-icon">${instanceIcon(inst)}</div>
         <div class="grow">
           <h1>${esc(inst.name)}</h1>
-          <div class="meta">Minecraft ${esc(inst.mc_version)} · ${esc(loader)} · ${timeAgo(inst.last_played)}</div>
+          <div class="meta">Minecraft ${esc(inst.mc_version)} · ${esc(loader)}${pack} · ${timeAgo(inst.last_played)}</div>
         </div>
         <div class="inst-actions">
           <button class="btn btn-primary" data-action="play" data-id="${esc(id)}">${ICONS.play} Play</button>
@@ -265,56 +297,78 @@ async function instancePage() {
         </div>
       </div>
 
-      ${inst.loader === "vanilla" ? `
-        <div class="empty" style="margin-top:24px"><p>This is a vanilla instance, so it can't run mods.<br>Create an instance with Fabric, Quilt, Forge or NeoForge to add mods.</p></div>` : `
-        <div class="browse-bar" data-action="browse" data-id="${esc(id)}">
-          ${ICONS.search}<strong>Browse content</strong>
-          <span class="muted">Find mods on Modrinth for ${esc(loader)}</span>
+      <div class="browse-bar" data-action="browse" data-id="${esc(id)}" data-type="${tab}">
+        ${ICONS.search}<strong>Browse content</strong>
+        <span class="muted">Mods, shaders, resource packs and modpacks from Modrinth</span>
+      </div>
+
+      <div class="list-head">
+        <div class="pill-tabs">
+          ${tabs.map(t => `<button class="${t === tab ? "on" : ""}" data-action="instance-tab" data-tab="${t}">${CONTENT_LABELS[t]}</button>`).join("")}
         </div>
-        <div class="list-head">
-          <div class="section-title" style="margin:0">Mods</div>
-          <div class="count">${mods.length ? `${enabledCount} of ${mods.length} enabled` : ""}</div>
+        <div class="row" style="gap:10px">
+          <span class="count">${items.length ? `${enabledCount} of ${items.length} enabled` : ""}</span>
+          ${tab === "mod" && state.presets.length ? `<button class="btn btn-small" data-action="add-preset" data-id="${esc(id)}">${ICONS.layers} Add preset</button>` : ""}
         </div>
-        <div class="list">
-          ${mods.length ? mods.map(m => modRow(id, m)).join("") : `<div class="empty"><p>No mods yet. Use Browse content to add some.</p></div>`}
-        </div>`}
+      </div>
+      <div class="list">
+        ${items.length ? items.map(m => contentRow(id, tab, m)).join("")
+          : `<div class="empty"><p>No ${CONTENT_LABELS[tab].toLowerCase()} yet. Use Browse content to add some.</p></div>`}
+      </div>
     </div>`;
 }
 
-function modRow(instanceId, mod) {
-  const sub = mod.version_number ? `${mod.version_number} · ${mod.file}` : mod.file;
+function contentRow(instanceId, type, item) {
+  const sub = item.version_number ? `${item.version_number} · ${item.file}` : item.file;
+  const data = `data-id="${esc(instanceId)}" data-type="${type}" data-file="${esc(item.file)}"`;
   return `
-    <div class="mod-row ${mod.enabled ? "" : "off"}">
-      ${modIcon(mod.icon_url, mod.title)}
+    <div class="mod-row ${item.enabled ? "" : "off"}">
+      ${modIcon(item.icon_url, item.title)}
       <div class="mod-text">
-        <div class="mod-title">${esc(mod.title)}</div>
+        <div class="mod-title">${esc(item.title)}</div>
         <div class="mod-sub">${esc(sub)}</div>
       </div>
-      <button class="switch ${mod.enabled ? "on" : ""}" data-action="toggle-mod" data-id="${esc(instanceId)}"
-              data-file="${esc(mod.file)}" data-enabled="${mod.enabled}" title="${mod.enabled ? "Disable" : "Enable"}"></button>
-      <button class="icon-btn danger" data-action="delete-mod" data-id="${esc(instanceId)}"
-              data-file="${esc(mod.file)}" data-title="${esc(mod.title)}" title="Delete">${ICONS.trash}</button>
+      <button class="switch ${item.enabled ? "on" : ""}" data-action="toggle-content" ${data}
+              data-enabled="${item.enabled}" title="${item.enabled ? "Disable" : "Enable"}"></button>
+      <button class="icon-btn danger" data-action="delete-content" ${data}
+              data-title="${esc(item.title)}" title="Delete">${ICONS.trash}</button>
     </div>`;
 }
 
 // ---------- browse page (Modrinth search) ----------
 
-const browse = { query: "", offset: 0, perPage: 20 };
+const browse = { query: "", offset: 0, perPage: 20, hits: new Map() };
+
+// Projects being installed right now, so their buttons stay "Installing…".
+const installing = new Set();
 
 async function browsePage() {
-  const inst = findInstance(state.view.id) || await api("get_instance", state.view.id);
+  const inst = await api("get_instance", state.view.id);
+  const tabs = contentTabs(inst, true);
+  if (!tabs.includes(state.view.type)) state.view.type = tabs[0];
+  const type = state.view.type;
+  const note = {
+    mod: `${inst.loader_name} ${inst.mc_version}. Dependencies install automatically.`,
+    resourcepack: `Minecraft ${inst.mc_version}.`,
+    shader: `Minecraft ${inst.mc_version}. Shaders need Iris or OptiFine (Iris is in the Mods tab).`,
+    modpack: `Installing a modpack turns ${inst.name} into that pack, including its Minecraft version.`,
+  }[type];
   return `
     <div class="page">
       <div class="row" style="margin-bottom:18px">
         <button class="icon-btn" data-action="open-instance" data-id="${esc(inst.id)}" title="Back">${ICONS.back}</button>
         <div>
-          <h1 class="page-title" style="margin:0">Browse mods</h1>
-          <div class="page-sub" style="margin:0">For ${esc(inst.name)} · ${esc(inst.loader_name)} ${esc(inst.mc_version)}. Dependencies install automatically.</div>
+          <h1 class="page-title" style="margin:0">Browse content</h1>
+          <div class="page-sub" style="margin:0">For ${esc(inst.name)}</div>
         </div>
       </div>
-      <div class="search-row">
-        <input class="input" id="search" placeholder="Search Modrinth…" value="${esc(browse.query)}" autocomplete="off">
+      <div class="pill-tabs" style="margin-bottom:14px">
+        ${tabs.map(t => `<button class="${t === type ? "on" : ""}" data-action="browse-tab" data-type="${t}">${CONTENT_LABELS[t]}</button>`).join("")}
       </div>
+      <div class="search-row">
+        <input class="input" id="search" placeholder="Search ${CONTENT_LABELS[type].toLowerCase()} on Modrinth…" value="${esc(browse.query)}" autocomplete="off">
+      </div>
+      <p class="fine" style="margin:-6px 0 12px">${esc(note)}</p>
       <div id="results"><div class="spinner"></div></div>
     </div>`;
 }
@@ -331,26 +385,41 @@ afterRender.browse = () => {
 };
 
 async function loadResults() {
-  const id = state.view.id;
+  const { id, type } = state.view;
   const box = $("#results");
   if (!box) return;
   box.innerHTML = `<div class="spinner"></div>`;
   try {
-    const { hits, total } = await api("search_mods", id, browse.query, browse.offset);
-    if (state.view.name !== "browse" || state.view.id !== id) return;
-    box.innerHTML = hits.length ? hits.map(h => resultRow(id, h)).join("") + pager(total)
-      : `<div class="empty"><p>No mods found for this version and loader.</p></div>`;
+    const { hits, total } = await api("search_content", id, type, browse.query, browse.offset);
+    if (state.view.name !== "browse" || state.view.id !== id || state.view.type !== type) return;
+    browse.hits = new Map(hits.map(h => [h.project_id, h]));
+    box.innerHTML = hits.length ? hits.map(h => resultRow(id, type, h)).join("") + pager(total)
+      : `<div class="empty"><p>Nothing found for this version.</p></div>`;
   } catch (error) {
     box.innerHTML = `<div class="empty"><p>${esc(error.message)}</p></div>`;
   }
 }
 
-function resultRow(instanceId, hit) {
-  let button;
-  if (hit.installed) button = `<button class="btn" disabled>${ICONS.check} Installed</button>`;
-  else if (state.installing.has(hit.project_id)) button = `<button class="btn" disabled>Installing…</button>`;
-  else button = `<button class="btn btn-primary" data-action="install-mod" data-id="${esc(instanceId)}"
-      data-project="${esc(hit.project_id)}" data-title="${esc(hit.title)}">${ICONS.download} Install</button>`;
+function installButton(instanceId, type, hit) {
+  const project = `data-project="${esc(hit.project_id)}"`;
+  if (hit.installed) return `<button class="btn" disabled ${project}>${ICONS.check} Installed</button>`;
+  if (installing.has(hit.project_id)) return `<button class="btn" disabled ${project}>Installing…</button>`;
+  return `<button class="btn btn-primary" data-action="install-content" data-id="${esc(instanceId)}"
+      data-type="${type}" ${project} data-title="${esc(hit.title)}">${ICONS.download} Install</button>`;
+}
+
+// Redraw only the install buttons for these projects, not the whole list,
+// so the results don't jump around while things install.
+function refreshInstallButtons(projectIds) {
+  if (state.view.name !== "browse") return;
+  for (const projectId of projectIds) {
+    const hit = browse.hits.get(projectId);
+    const button = document.querySelector(`.result [data-project="${CSS.escape(projectId)}"]`);
+    if (hit && button) button.outerHTML = installButton(state.view.id, state.view.type, hit);
+  }
+}
+
+function resultRow(instanceId, type, hit) {
   return `
     <div class="result">
       ${modIcon(hit.icon_url, hit.title)}
@@ -359,7 +428,7 @@ function resultRow(instanceId, hit) {
         <div class="desc">${esc(hit.description)}</div>
         <div class="by">by ${esc(hit.author)} · ${shortNumber(hit.downloads)} downloads</div>
       </div>
-      ${button}
+      ${installButton(instanceId, type, hit)}
     </div>`;
 }
 
@@ -374,62 +443,132 @@ function pager(total) {
     </div>`;
 }
 
+async function installFromBrowse(el) {
+  const { id, type, project, title } = el.dataset;
+  if (type === "modpack") {
+    const inst = findInstance(id);
+    const sure = await confirmBox(`Turn ${inst?.name || "this instance"} into ${title}?`,
+      "The instance switches to the modpack's Minecraft version and loader. Mods currently in it are moved to a backup folder inside the instance. Worlds, screenshots and settings are kept.",
+      "Install modpack");
+    if (!sure) return;
+  }
+  installing.add(project);
+  refreshInstallButtons([project]);
+  const apiName = type === "modpack" ? "install_modpack" : "install_content";
+  const args = type === "modpack" ? [id, project, title] : [id, type, project, title];
+  startTask(apiName, args, { kind: type === "modpack" ? "modpack" : "install", projectId: project, instanceId: id });
+}
+
 // ---------- settings page ----------
+
+const SETTINGS_SECTIONS = [
+  ["theme", "Theme"],
+  ["home", "Home screen"],
+  ["defaults", "Default instance settings"],
+  ["account", "Account & Prism"],
+  ["about", "About"],
+];
+
+async function settingsPage() {
+  const section = state.view.section || "theme";
+  const body = await settingsSections[section]();
+  return `
+    <div class="settings">
+      <nav class="settings-nav">
+        <div class="settings-nav-title">Settings</div>
+        ${SETTINGS_SECTIONS.map(([key, label]) => `
+          <button class="${key === section ? "on" : ""}" data-action="settings-section" data-section="${key}">${label}</button>`).join("")}
+      </nav>
+      <div class="settings-body">${body}</div>
+    </div>`;
+}
+
+const settingsSections = {};
+
+// --- Theme ---
 
 const COLOR_LABELS = { background: "Background", text: "Text", accent: "Accent" };
 
-async function settingsPage() {
-  const [items, s] = await Promise.all([api("get_home"), api("get_state")]);
-  state.settings = s.settings;
-  const theme = state.settings.theme;
+// Ready-made colour sets. Picking one just fills in the three colours,
+// so any of them can be tweaked afterwards with the pickers.
+const THEMES = [
+  { name: "Tuff", background: "#2b2b2b", text: "#ffffff", accent: "#c8c8c8" },
+  { name: "Midnight", background: "#0b0b0f", text: "#ffffff", accent: "#a78bfa" },
+  { name: "Paper", background: "#ffffff", text: "#111111", accent: "#22c55e" },
+  { name: "Ink", background: "#fafafa", text: "#0a0a0a", accent: "#0a0a0a" },
+  { name: "Snow", background: "#f4f6f8", text: "#1d2330", accent: "#3b82f6" },
+  { name: "Sakura", background: "#fff1f4", text: "#3b1f2b", accent: "#ec4899" },
+  { name: "Sand", background: "#f5efe1", text: "#2e2a22", accent: "#c2410c" },
+  { name: "Mint", background: "#eefaf3", text: "#10291b", accent: "#10b981" },
+  { name: "Slate", background: "#1e293b", text: "#f1f5f9", accent: "#94a3b8" },
+  { name: "Ocean", background: "#0f1b2d", text: "#e6f1ff", accent: "#38bdf8" },
+  { name: "Forest", background: "#142017", text: "#e8f3e8", accent: "#4ade80" },
+  { name: "Prismarine", background: "#0f2626", text: "#def7f2", accent: "#2dd4bf" },
+  { name: "Deep Dark", background: "#0a1416", text: "#d9f2f2", accent: "#22d3ee" },
+  { name: "Amethyst", background: "#1d1426", text: "#f3e8ff", accent: "#c084fc" },
+  { name: "The End", background: "#120f1c", text: "#efe9c4", accent: "#e9e29a" },
+  { name: "Nether", background: "#1f0f0f", text: "#ffe9e4", accent: "#ef4444" },
+  { name: "Sunset", background: "#1e1420", text: "#ffeede", accent: "#fb923c" },
+  { name: "Copper", background: "#1c1714", text: "#f3e7de", accent: "#d97745" },
+  { name: "Gold", background: "#161412", text: "#f5ecd7", accent: "#facc15" },
+  { name: "Terminal", background: "#000000", text: "#a3ffb0", accent: "#22ff66" },
+];
 
+const sameTheme = (a, b) => ["background", "text", "accent"].every(k => a[k].toLowerCase() === b[k].toLowerCase());
+
+// A tiny picture of the app in a theme's colours.
+function themeCard(theme, index) {
+  const active = sameTheme(theme, state.settings.theme);
   return `
-    <div class="page">
-      <h1 class="page-title">Settings</h1>
-      <p class="page-sub">Make TuffLauncher yours.</p>
-
-      <div class="section-title">Colours</div>
-      <div class="panel">
-        <div class="colors">
-          ${Object.entries(COLOR_LABELS).map(([key, label]) => `
-            <label class="color-pick">
-              <input type="color" data-color="${key}" value="${esc(theme[key])}">
-              <div><div class="label">${label}</div><div class="hex" data-hex="${key}">${esc(theme[key])}</div></div>
-            </label>`).join("")}
+    <button class="theme-card ${active ? "on" : ""}" data-action="pick-theme" data-index="${index}" title="${esc(theme.name)}">
+      <div class="theme-preview" style="background:${theme.background};color:${theme.text}">
+        <div class="tp-side" style="background:color-mix(in srgb, ${theme.background} 90%, black)">
+          <i style="background:${theme.accent}"></i><i style="background:${theme.text}"></i><i style="background:${theme.text}"></i>
         </div>
-        <div style="margin-top:12px"><button class="btn" data-action="reset-theme">Reset to defaults</button></div>
-      </div>
-
-      <div class="section-title">Home screen</div>
-      <div class="panel">
-        <div class="list" style="margin-bottom:14px">
-          ${items.length ? items.map(homeRow).join("") : `<div class="fine">Nothing on the home screen yet. Add something below.</div>`}
-        </div>
-        ${addHomeForm()}
-      </div>
-
-      <div class="section-title">Account and Prism Launcher</div>
-      <div class="panel">
-        <p class="fine" style="margin-top:0">
-          ${state.account ? `Signed in as <strong>${esc(state.account.name)}</strong>.` : "Not signed in."}
-          Signing in happens in Prism Launcher's own window, so TuffLauncher never sees your password.
-          Prism ${esc(s.prism.version)} is ${s.prism.installed ? "installed" : "not downloaded yet (it downloads the first time you play)"}.
-        </p>
-        <div class="row">
-          <button class="btn" data-action="sign-in">${state.account ? "Manage accounts in Prism" : "Sign in with Microsoft"}</button>
-          <button class="btn" data-action="reinstall-prism">${s.prism.installed ? "Reinstall Prism" : "Download Prism now"}</button>
-          <button class="btn" data-action="open-data-folder">${ICONS.folder} Open data folder</button>
+        <div class="tp-main">
+          <b style="background:${theme.text}"></b>
+          <span style="background:color-mix(in srgb, ${theme.text} 45%, ${theme.background})"></span>
+          <em style="background:${theme.accent}"></em>
         </div>
       </div>
-
-      <div class="section-title">About</div>
-      <p class="fine">
-        TuffLauncher uses <strong>Prism Launcher</strong> (GPL-3.0, prismlauncher.org) to sign in and start the game.
-        Prism is downloaded from its official GitHub releases. Mods come from Modrinth.<br>
-        TuffLauncher is not affiliated with Prism Launcher, Modrinth, Mojang or Microsoft.
-      </p>
-    </div>`;
+      <div class="theme-name">${active ? ICONS.check : ""}${esc(theme.name)}</div>
+    </button>`;
 }
+
+settingsSections.theme = async () => {
+  const theme = state.settings.theme;
+  return `
+    <h1 class="page-title">Theme</h1>
+    <p class="page-sub">Pick a theme, or make your own with the three colours below.</p>
+    <div class="theme-grid">${THEMES.map(themeCard).join("")}</div>
+
+    <div class="section-title">Custom colours</div>
+    <div class="panel">
+      <div class="colors">
+        ${Object.entries(COLOR_LABELS).map(([key, label]) => `
+          <label class="color-pick">
+            <input type="color" data-color="${key}" value="${esc(theme[key])}">
+            <div><div class="label">${label}</div><div class="hex" data-hex="${key}">${esc(theme[key])}</div></div>
+          </label>`).join("")}
+      </div>
+      <div style="margin-top:12px"><button class="btn" data-action="reset-theme">Reset to Tuff</button></div>
+    </div>`;
+};
+
+// --- Home screen ---
+
+settingsSections.home = async () => {
+  const items = await api("get_home");
+  return `
+    <h1 class="page-title">Home screen</h1>
+    <p class="page-sub">Choose the servers, worlds and instances on your home screen.</p>
+    <div class="panel">
+      <div class="list" style="margin-bottom:14px">
+        ${items.length ? items.map(homeRow).join("") : `<div class="fine">Nothing on the home screen yet. Add something below.</div>`}
+      </div>
+      ${addHomeForm()}
+    </div>`;
+};
 
 function homeRow(item) {
   const label = { server: "Server", world: "World", instance: "Instance" }[item.type];
@@ -449,9 +588,12 @@ function homeRow(item) {
 
 const homeForm = { type: "server" };
 
+function instanceOptions() {
+  return state.instances.map(i => `<option value="${esc(i.id)}">${esc(i.name)}</option>`).join("");
+}
+
 function addHomeForm() {
-  const options = state.instances.map(i => `<option value="${esc(i.id)}">${esc(i.name)}</option>`).join("");
-  if (!options) return `<div class="fine">Create an instance first, then you can add servers and worlds that use it.</div>`;
+  if (!state.instances.length) return `<div class="fine">Create an instance first, then you can add servers and worlds that use it.</div>`;
   const t = homeForm.type;
   return `
     <div class="segmented" style="margin-bottom:14px">
@@ -459,7 +601,7 @@ function addHomeForm() {
         class="${t === type ? "on" : ""}">${type[0].toUpperCase() + type.slice(1)}</button>`).join("")}
     </div>
     <div class="row">
-      <div class="field"><label>Instance</label><select class="input" id="home-instance">${options}</select></div>
+      <div class="field"><label>Instance</label><select class="input" id="home-instance">${instanceOptions()}</select></div>
       ${t === "world" ? `<div class="field"><label>World</label><select class="input" id="home-world"></select></div>` : ""}
     </div>
     ${t === "server" ? `
@@ -471,24 +613,6 @@ function addHomeForm() {
     <div class="error-text" id="home-error"></div>
     <button class="btn btn-primary" data-action="add-home">${ICONS.plus} Add to home</button>`;
 }
-
-afterRender.settings = () => {
-  // Colours: show changes live while dragging, save when the picker closes.
-  document.querySelectorAll("[data-color]").forEach(input => {
-    input.addEventListener("input", () => {
-      state.settings.theme[input.dataset.color] = input.value;
-      $(`[data-hex="${input.dataset.color}"]`).textContent = input.value;
-      applyTheme(state.settings.theme);
-    });
-    input.addEventListener("change", () => api("save_theme", state.settings.theme).catch(showError));
-  });
-
-  const instanceSelect = $("#home-instance");
-  if (instanceSelect && homeForm.type === "world") {
-    instanceSelect.addEventListener("change", loadWorldOptions);
-    loadWorldOptions();
-  }
-};
 
 async function loadWorldOptions() {
   const select = $("#home-world");
@@ -511,18 +635,172 @@ async function addHomeItem() {
   }
 }
 
+// --- Default instance settings (saved options.txt/config and mod presets) ---
+
+settingsSections.defaults = async () => {
+  const [status] = await Promise.all([api("get_defaults"), refreshPresets()]);
+  const { options, config } = status;
+  const savedLine = (part, count) => part.saved
+    ? `Saved from <strong>${esc(part.from || "an instance")}</strong>${part.when ? ` on ${shortDate(part.when)}` : ""} · ${count}`
+    : "Not saved yet";
+
+  return `
+    <h1 class="page-title">Default instance settings</h1>
+    <p class="page-sub">Your Minecraft settings, mod configs and mod presets. New instances start with these.</p>
+
+    <div class="section-title" style="margin-top:0">Settings and configs</div>
+    <div class="panel">
+      <div class="default-row">
+        <div class="grow">
+          <div class="mod-title">Minecraft settings</div>
+          <div class="mod-sub">${savedLine(options, plural(options.count, "setting"))}</div>
+        </div>
+        ${options.saved ? `
+          <button class="btn btn-small" data-action="edit-options">${ICONS.pencil} Edit</button>
+          <button class="icon-btn danger" data-action="clear-defaults" data-kind="options" title="Clear">${ICONS.trash}</button>` : ""}
+      </div>
+      <div class="default-row">
+        <div class="grow">
+          <div class="mod-title">Config folder</div>
+          <div class="mod-sub">${savedLine(config, plural(config.count, "file"))}</div>
+        </div>
+        ${config.saved ? `<button class="icon-btn danger" data-action="clear-defaults" data-kind="config" title="Clear">${ICONS.trash}</button>` : ""}
+      </div>
+
+      ${state.instances.length ? `
+        <div class="save-defaults">
+          <div class="field" style="flex:1;margin:0"><label>Save from instance</label>
+            <select class="input" id="defaults-instance">${instanceOptions()}</select></div>
+          <label class="check"><input type="checkbox" id="defaults-options" checked> Minecraft settings</label>
+          <label class="check"><input type="checkbox" id="defaults-config" checked> Config folder</label>
+          <button class="btn btn-primary" data-action="save-defaults">Save as defaults</button>
+        </div>
+        <div class="error-text" id="defaults-error"></div>` : ""}
+
+      <div class="row" style="justify-content:space-between;margin-top:6px">
+        <label class="check"><input type="checkbox" id="defaults-auto" ${state.settings.apply_defaults_to_new ? "checked" : ""}>
+          Use these for new instances</label>
+        <button class="btn btn-small" data-action="open-defaults-folder">${ICONS.folder} Open folder</button>
+      </div>
+    </div>
+
+    <div class="section-title">Mod presets</div>
+    <div class="panel">
+      <p class="fine" style="margin-top:0">Sets of mods you can start a new instance from. The right version of each mod is picked for the instance, and dependencies install automatically.</p>
+      <div class="list" style="margin-bottom:12px">
+        ${state.presets.length ? state.presets.map(presetRow).join("") : `<div class="fine">No presets yet.</div>`}
+      </div>
+      <div class="row">
+        <button class="btn btn-primary" data-action="new-preset">${ICONS.plus} New preset</button>
+        ${state.instances.length ? `<button class="btn" data-action="preset-from-instance">${ICONS.layers} New from an instance</button>` : ""}
+      </div>
+    </div>`;
+};
+
+function presetRow(preset) {
+  const icons = preset.mods.slice(0, 6).map(m => modIcon(m.icon_url, m.title, "tiny")).join("");
+  return `
+    <div class="home-row">
+      <div class="grow">
+        <div class="mod-title">${esc(preset.name)}</div>
+        <div class="mod-sub">${plural(preset.mods.length, "mod")}</div>
+      </div>
+      <div class="icon-strip">${icons}</div>
+      <button class="icon-btn" data-action="edit-preset" data-id="${esc(preset.id)}" title="Edit">${ICONS.pencil}</button>
+      <button class="icon-btn danger" data-action="delete-preset" data-id="${esc(preset.id)}" data-name="${esc(preset.name)}" title="Delete">${ICONS.trash}</button>
+    </div>`;
+}
+
+async function saveDefaults() {
+  try {
+    await api("save_defaults", $("#defaults-instance").value, $("#defaults-options").checked, $("#defaults-config").checked);
+    toast("Defaults saved");
+    renderMain();
+  } catch (error) {
+    $("#defaults-error").textContent = error.message;
+  }
+}
+
+// --- Account & Prism ---
+
+settingsSections.account = async () => {
+  const s = await api("get_state");
+  return `
+    <h1 class="page-title">Account & Prism</h1>
+    <p class="page-sub">Signing in happens in Prism Launcher's own window, so TuffLauncher never sees your password.</p>
+    <div class="panel">
+      <p class="fine" style="margin-top:0">
+        ${state.account ? `Signed in as <strong>${esc(state.account.name)}</strong>.` : "Not signed in."}
+        Prism ${esc(s.prism.version)} is ${s.prism.installed ? "installed" : "not downloaded yet (it downloads the first time you play)"}.
+      </p>
+      <div class="row">
+        <button class="btn" data-action="sign-in">${state.account ? "Manage accounts in Prism" : "Sign in with Microsoft"}</button>
+        <button class="btn" data-action="reinstall-prism">${s.prism.installed ? "Reinstall Prism" : "Download Prism now"}</button>
+        <button class="btn" data-action="open-data-folder">${ICONS.folder} Open data folder</button>
+      </div>
+    </div>`;
+};
+
+// --- About ---
+
+settingsSections.about = async () => `
+  <h1 class="page-title">About</h1>
+  <p class="page-sub">TuffLauncher</p>
+  <div class="panel">
+    <p class="fine" style="margin:0">
+      TuffLauncher uses <strong>Prism Launcher</strong> (GPL-3.0, prismlauncher.org) to sign in and start the game.
+      Prism is downloaded from its official GitHub releases. Mods, packs and shaders come from Modrinth.<br><br>
+      TuffLauncher is not affiliated with Prism Launcher, Modrinth, Mojang or Microsoft.
+    </p>
+  </div>`;
+
+afterRender.settings = () => {
+  // Colours: show changes live while dragging, save when the picker closes.
+  document.querySelectorAll("[data-color]").forEach(input => {
+    input.addEventListener("input", () => {
+      state.settings.theme[input.dataset.color] = input.value;
+      $(`[data-hex="${input.dataset.color}"]`).textContent = input.value;
+      applyTheme(state.settings.theme);
+    });
+    input.addEventListener("change", async () => {
+      await api("save_theme", state.settings.theme).catch(showError);
+      renderMain(); // update which theme card is highlighted
+    });
+  });
+
+  const instanceSelect = $("#home-instance");
+  if (instanceSelect && homeForm.type === "world") {
+    instanceSelect.addEventListener("change", loadWorldOptions);
+    loadWorldOptions();
+  }
+
+  const auto = $("#defaults-auto");
+  if (auto) auto.addEventListener("change", async () => {
+    state.settings.apply_defaults_to_new = auto.checked;
+    await api("set_setting", "apply_defaults_to_new", auto.checked).catch(showError);
+  });
+};
+
 // ---------- modals ----------
 
-function openModal(html) {
+// Modals stack: opening one on top of another (like a "Delete?" box over
+// the settings box) keeps the one underneath. closeModal() closes the top one.
+function openModal(html, wide = false) {
   const root = $("#modal-root");
-  root.innerHTML = `<div class="modal-backdrop"><div class="modal">${html}</div></div>`;
-  fillIcons(root);
+  root.insertAdjacentHTML("beforeend",
+    `<div class="modal-backdrop"><div class="modal ${wide ? "modal-wide" : ""}">${html}</div></div>`);
+  const backdrop = root.lastElementChild;
+  fillIcons(backdrop);
   // Clicking the dark area outside the box closes it.
-  root.firstElementChild.addEventListener("mousedown", e => { if (e.target === e.currentTarget) closeModal(); });
-  return root.firstElementChild;
+  backdrop.addEventListener("mousedown", e => { if (e.target === e.currentTarget) closeModal(); });
+  return backdrop;
 }
 
 function closeModal() {
+  $("#modal-root").lastElementChild?.remove();
+}
+
+function closeAllModals() {
   $("#modal-root").innerHTML = "";
 }
 
@@ -540,16 +818,46 @@ function confirmBox(title, message, confirmLabel = "Delete") {
   });
 }
 
+// A small "type a name" box. Resolves to the text, or null if cancelled.
+function promptBox(title, label, placeholder = "", extraHtml = "") {
+  return new Promise(resolve => {
+    const modal = openModal(`
+      <h2>${esc(title)}</h2>
+      <div class="field"><label>${esc(label)}</label><input class="input" id="prompt-input" placeholder="${esc(placeholder)}"></div>
+      ${extraHtml}
+      <div class="modal-actions">
+        <button class="btn" id="no">Cancel</button>
+        <button class="btn btn-primary" id="yes">OK</button>
+      </div>`);
+    const input = $("#prompt-input", modal);
+    input.focus();
+    const done = value => { const extra = collectExtra(modal); closeModal(); resolve(value === null ? null : { value, ...extra }); };
+    $("#no", modal).onclick = () => done(null);
+    $("#yes", modal).onclick = () => done(input.value.trim());
+    input.onkeydown = e => { if (e.key === "Enter") done(input.value.trim()); };
+  });
+}
+
+// Read any extra <select>/<input> with a name attribute from a modal.
+function collectExtra(modal) {
+  const values = {};
+  modal.querySelectorAll("[name]").forEach(el => { values[el.name] = el.value; });
+  return values;
+}
+
 // --- create instance ---
 
 const LOADERS = [["vanilla", "Vanilla"], ["fabric", "Fabric"], ["quilt", "Quilt"], ["forge", "Forge"], ["neoforge", "NeoForge"]];
 
 async function openCreateInstance() {
-  const form = { loader: "vanilla", iconPath: null, snapshots: false };
+  const [status] = await Promise.all([api("get_defaults").catch(() => null), refreshPresets()]);
+  const hasDefaults = status && (status.options.saved || status.config.saved);
+  const form = { loader: "vanilla", iconPath: null, iconData: null, snapshots: false, presets: new Set() };
+
   const modal = openModal(`
     <h2>New instance</h2>
     <div class="row" style="align-items:flex-start">
-      <button class="icon-picker" id="ci-icon" title="Choose a picture"><div class="letter-icon">+</div></button>
+      <button class="icon-picker" id="ci-icon" title="Make an icon"><div class="letter-icon">+</div></button>
       <div class="field" style="flex:1"><label>Name</label><input class="input" id="ci-name" placeholder="My instance"></div>
     </div>
     <div class="field">
@@ -566,14 +874,26 @@ async function openCreateInstance() {
     <div class="field" id="ci-loader-field" style="display:none">
       <label>Loader version</label><select class="input" id="ci-loader-version"></select>
     </div>
-    <div class="error-text" id="ci-error"></div>
+    ${state.presets.length ? `
+      <div class="field" id="ci-presets-field" style="display:none">
+        <label>Start with presets</label>
+        <div class="chips" id="ci-presets">
+          ${state.presets.map(p => `<button class="chip" data-preset="${esc(p.id)}">${esc(p.name)} <span>${p.mods.length}</span></button>`).join("")}
+        </div>
+      </div>` : ""}
+    ${hasDefaults ? `
+      <label class="check"><input type="checkbox" id="ci-defaults" ${state.settings.apply_defaults_to_new ? "checked" : ""}>
+        Use my default Minecraft settings and configs</label>` : ""}
+    <div class="error-text" id="ci-error" style="margin-top:8px"></div>
     <div class="modal-actions">
+      <button class="btn" id="ci-import" style="margin-right:auto" title="Make an instance from a Modrinth modpack file">${ICONS.file} Import .mrpack</button>
       <button class="btn" id="ci-cancel">Cancel</button>
       <button class="btn btn-primary" id="ci-create">Create</button>
     </div>`);
 
   const error = $("#ci-error", modal);
   const versionSelect = $("#ci-version", modal);
+  const useDefaults = () => $("#ci-defaults", modal)?.checked ?? false;
 
   async function loadVersions() {
     const list = await api("minecraft_versions", form.snapshots);
@@ -584,7 +904,9 @@ async function openCreateInstance() {
   async function loadLoaderVersions() {
     const field = $("#ci-loader-field", modal);
     const select = $("#ci-loader-version", modal);
+    const presetsField = $("#ci-presets-field", modal);
     error.textContent = "";
+    if (presetsField) presetsField.style.display = form.loader === "vanilla" ? "none" : "";
     if (form.loader === "vanilla") { field.style.display = "none"; return; }
     field.style.display = "";
     select.innerHTML = `<option>Loading…</option>`;
@@ -598,12 +920,11 @@ async function openCreateInstance() {
     select.innerHTML = list.map(v => `<option value="${esc(v.version)}" ${v === pick ? "selected" : ""}>${esc(v.version)}${v.recommended ? " (recommended)" : ""}</option>`).join("");
   }
 
-  $("#ci-icon", modal).onclick = async () => {
-    const picked = await api("pick_image").catch(showError);
-    if (!picked) return;
-    form.iconPath = picked.path;
-    $("#ci-icon", modal).innerHTML = `<img class="inst-icon" src="${picked.preview}" alt="">`;
-  };
+  const showIcon = src => { $("#ci-icon", modal).innerHTML = `<img class="inst-icon" src="${src}" alt="">`; };
+  $("#ci-icon", modal).onclick = () => openIconMaker({
+    onSave: dataUrl => { form.iconData = dataUrl; form.iconPath = null; showIcon(dataUrl); },
+    onUpload: picked => { form.iconPath = picked.path; form.iconData = null; showIcon(picked.preview); },
+  });
   $("#ci-snapshots", modal).onchange = e => { form.snapshots = e.target.checked; loadVersions().catch(e => error.textContent = e.message); };
   versionSelect.onchange = () => loadLoaderVersions().catch(e => error.textContent = e.message);
   $("#ci-loaders", modal).onclick = e => {
@@ -613,21 +934,40 @@ async function openCreateInstance() {
     modal.querySelectorAll("[data-loader]").forEach(b => b.classList.toggle("on", b === button));
     loadLoaderVersions().catch(e => error.textContent = e.message);
   };
+  const chips = $("#ci-presets", modal);
+  if (chips) chips.onclick = e => {
+    const chip = e.target.closest("[data-preset]");
+    if (!chip) return;
+    const id = chip.dataset.preset;
+    form.presets.has(id) ? form.presets.delete(id) : form.presets.add(id);
+    chip.classList.toggle("on", form.presets.has(id));
+  };
+  $("#ci-import", modal).onclick = async () => {
+    const path = await api("pick_mrpack").catch(showError);
+    if (!path) return;
+    const defaultsOn = useDefaults();
+    closeModal();
+    startTask("import_mrpack", [path, defaultsOn], { kind: "import" });
+  };
   $("#ci-cancel", modal).onclick = closeModal;
   $("#ci-create", modal).onclick = async () => {
     const create = $("#ci-create", modal);
     create.disabled = true;
     try {
-      const inst = await api("create_instance", {
+      const { instance, task } = await api("create_instance", {
         name: $("#ci-name", modal).value,
         mc_version: versionSelect.value,
         loader: form.loader,
         loader_version: form.loader === "vanilla" ? null : $("#ci-loader-version", modal).value,
         icon_path: form.iconPath,
+        icon_data: form.iconData,
+        use_defaults: useDefaults(),
+        presets: form.loader === "vanilla" ? [] : [...form.presets],
       });
+      if (task) trackTask(task, { kind: "install", instanceId: instance.id });
       closeModal();
       await refreshInstances();
-      go({ name: "instance", id: inst.id });
+      go({ name: "instance", id: instance.id });
     } catch (e) {
       error.textContent = e.message;
       create.disabled = false;
@@ -641,12 +981,12 @@ async function openCreateInstance() {
 // --- instance settings ---
 
 async function openInstanceSettings(id) {
-  const inst = await api("get_instance", id);
+  const [inst, status] = await Promise.all([api("get_instance", id), api("get_defaults").catch(() => null)]);
   const s = inst.settings;
   const modal = openModal(`
     <h2>Instance settings</h2>
     <div class="row" style="align-items:flex-start">
-      <button class="icon-picker" id="is-icon" title="Change picture">${instanceIcon(inst)}</button>
+      <button class="icon-picker" id="is-icon" title="Change icon">${instanceIcon(inst)}</button>
       <div class="field" style="flex:1"><label>Name</label><input class="input" id="is-name" value="${esc(inst.name)}"></div>
     </div>
     <label class="check" style="margin-bottom:10px"><input type="checkbox" id="is-mem" ${s.override_memory ? "checked" : ""}> Custom memory</label>
@@ -655,6 +995,16 @@ async function openInstanceSettings(id) {
       <div class="field"><label>Maximum (MB)</label><input class="input" type="number" id="is-max" value="${s.max_memory}" step="256" min="512"></div>
     </div>
     <div class="field"><label>Java arguments</label><input class="input" id="is-jvm" value="${esc(s.jvm_args)}" placeholder="Leave empty to use Prism's defaults"></div>
+
+    <div class="field">
+      <label>Your defaults</label>
+      <div class="row">
+        <button class="btn btn-small" id="is-apply-options" ${status?.options.saved ? "" : "disabled"}>Reset to my Minecraft settings</button>
+        <button class="btn btn-small" id="is-apply-config" ${status?.config.saved ? "" : "disabled"}>Reset to my configs</button>
+      </div>
+      ${status && !status.options.saved && !status.config.saved ? `<div class="fine">Save defaults in Settings → Default instance settings first.</div>` : ""}
+    </div>
+
     <div class="error-text" id="is-error"></div>
     <div class="modal-actions">
       <button class="btn btn-danger" id="is-delete" style="margin-right:auto">${ICONS.trash} Delete instance</button>
@@ -662,14 +1012,29 @@ async function openInstanceSettings(id) {
       <button class="btn btn-primary" id="is-save">Save</button>
     </div>`);
 
-  $("#is-icon", modal).onclick = async () => {
-    const picked = await api("pick_image").catch(showError);
-    if (!picked) return;
-    const updated = await api("set_instance_icon", id, picked.path).catch(showError);
-    if (updated) $("#is-icon", modal).innerHTML = instanceIcon(updated);
+  async function applyDefaults(options, config) {
+    const what = options ? "Minecraft settings" : "configs";
+    const sure = await confirmBox(`Use your default ${what}?`,
+      `Your saved ${what} are copied into ${inst.name}. The current files are backed up to the instance's tuff-backups folder first.`, "Apply");
+    if (!sure) return;
+    try {
+      await api("apply_defaults", id, options, config);
+      toast(`Applied your default ${what} to ${inst.name}`);
+    } catch (e) { showError(e); }
+  }
+
+  $("#is-apply-options", modal).onclick = () => applyDefaults(true, false);
+  $("#is-apply-config", modal).onclick = () => applyDefaults(false, true);
+  async function iconChanged(updated) {
+    if (!updated) return;
+    $("#is-icon", modal).innerHTML = instanceIcon(updated);
     await refreshInstances();
     renderMain();
-  };
+  }
+  $("#is-icon", modal).onclick = () => openIconMaker({
+    onSave: dataUrl => api("set_instance_icon_data", id, dataUrl).then(iconChanged).catch(showError),
+    onUpload: picked => api("set_instance_icon", id, picked.path).then(iconChanged).catch(showError),
+  });
   $("#is-cancel", modal).onclick = closeModal;
   $("#is-save", modal).onclick = async () => {
     try {
@@ -693,9 +1058,387 @@ async function openInstanceSettings(id) {
     if (!sure) return;
     try {
       await api("delete_instance", id);
+      closeAllModals();
       await refreshInstances();
       go({ name: "home" });
     } catch (e) { showError(e); }
+  };
+}
+
+// --- icon maker: a Minecraft block on a coloured background ---
+
+const ICON_BACKGROUNDS = [
+  "none", "#ef4444", "#f97316", "#f59e0b", "#eab308", "#84cc16", "#22c55e", "#10b981", "#14b8a6",
+  "#06b6d4", "#0ea5e9", "#3b82f6", "#6366f1", "#8b5cf6", "#d946ef", "#ec4899", "#f43f5e",
+  "#78716c", "#64748b", "#1f2937", "#0a0a0a", "#f5f5f4",
+];
+
+// Block textures come from Python once, then stay loaded as images.
+let blockCache = null;
+
+function loadImage(src) {
+  return new Promise((resolve, reject) => {
+    const img = new Image();
+    img.onload = () => resolve(img);
+    img.onerror = reject;
+    img.src = src;
+  });
+}
+
+// Grass tops are grey in the game files; the game colours them, so do we.
+function tinted(img, colour) {
+  const size = img.width;
+  const canvas = Object.assign(document.createElement("canvas"), { width: size, height: size });
+  const g = canvas.getContext("2d");
+  g.drawImage(img, 0, 0, size, size, 0, 0, size, size);
+  g.globalCompositeOperation = "multiply";
+  g.fillStyle = colour;
+  g.fillRect(0, 0, size, size);
+  g.globalCompositeOperation = "destination-in"; // keep the original see-through parts
+  g.drawImage(img, 0, 0, size, size, 0, 0, size, size);
+  return canvas;
+}
+
+async function loadBlocks() {
+  if (blockCache) return blockCache;
+  const list = await api("get_blocks");
+  blockCache = await Promise.all(list.map(async block => {
+    const [top, left, right] = await Promise.all([block.top, block.left, block.right].map(loadImage));
+    return { ...block, top: block.tint_top ? tinted(top, block.tint_top) : top, left, right };
+  }));
+  return blockCache;
+}
+
+// Draw one face of a block. `m` places the 16x16 texture on the canvas
+// (an affine transform: [a, b, c, d, x, y]), and `shade` darkens it a bit
+// so the three sides look lit from above.
+function drawFace(g, img, m, shade) {
+  const frame = img.width; // animated textures are a tall strip: use the first frame
+  g.save();
+  g.setTransform(...m);
+  g.drawImage(img, 0, 0, frame, frame, 0, 0, 16.2, 16.2); // a hair bigger, so the edges meet without gaps
+  if (shade) {
+    g.globalCompositeOperation = "source-atop";
+    g.fillStyle = `rgba(0,0,0,${shade})`;
+    g.fillRect(0, 0, 16.2, 16.2);
+  }
+  g.restore();
+}
+
+// A block on a see-through canvas: a 3D cube seen from above, or just its front.
+function renderBlock(block, size, style) {
+  const canvas = Object.assign(document.createElement("canvas"), { width: size, height: size });
+  const g = canvas.getContext("2d");
+  g.imageSmoothingEnabled = false;
+  if (style === "flat") {
+    const inner = size * 0.64, pad = (size - inner) / 2, k = inner / 16;
+    drawFace(g, block.left, [k, 0, 0, k, pad, pad], 0);
+    return canvas;
+  }
+  const edge = size * 0.36;                     // length of one cube edge on screen
+  const w = edge * Math.cos(Math.PI / 6);       // how far each side reaches sideways
+  const k = edge / 16, kw = w / 16;
+  const cx = size / 2, top = (size - 2 * edge) / 2;
+  drawFace(g, block.top, [kw, -k / 2, kw, k / 2, cx - w, top + edge / 2], 0);
+  drawFace(g, block.left, [kw, k / 2, 0, k, cx - w, top + edge / 2], 0.15);
+  drawFace(g, block.right, [kw, -k / 2, 0, k, cx, top + edge], 0.32);
+  return canvas;
+}
+
+// The finished icon: rounded square background with the block on top.
+function renderIcon(block, background, style, size = 256) {
+  const canvas = Object.assign(document.createElement("canvas"), { width: size, height: size });
+  const g = canvas.getContext("2d");
+  if (background !== "none") {
+    g.fillStyle = background;
+    g.beginPath();
+    g.roundRect(0, 0, size, size, size * 0.2);
+    g.fill();
+  }
+  if (block) g.drawImage(renderBlock(block, size, style), 0, 0);
+  return canvas;
+}
+
+// onSave(dataUrl) gets a made icon; onUpload({path, preview}) gets an uploaded image.
+async function openIconMaker({ onSave, onUpload }) {
+  const pick = { block: null, background: "#3b82f6", style: "3d" };
+  const modal = openModal(`
+    <h2>Instance icon</h2>
+    <div class="icon-maker">
+      <div class="im-side">
+        <div class="im-preview" id="im-preview"></div>
+        <div class="segmented" id="im-style">
+          <button data-style="3d" class="on">3D</button><button data-style="flat">Flat</button>
+        </div>
+      </div>
+      <div class="im-options">
+        <div class="field"><label>Background</label>
+          <div class="swatches" id="im-bgs">
+            ${ICON_BACKGROUNDS.map(c => `<button class="swatch ${c === pick.background ? "on" : ""} ${c === "none" ? "none" : ""}"
+              data-bg="${c}" style="${c === "none" ? "" : `background:${c}`}" title="${c === "none" ? "No background" : c}"></button>`).join("")}
+          </div>
+        </div>
+        <div class="field" style="margin:0"><label>Block</label>
+          <div class="block-grid" id="im-blocks"><div class="fine">Loading block pictures…<div class="spinner"></div></div></div>
+        </div>
+      </div>
+    </div>
+    <div class="modal-actions">
+      <button class="btn" id="im-upload" style="margin-right:auto">${ICONS.folder} Upload image</button>
+      <button class="btn" id="im-cancel">Cancel</button>
+      <button class="btn btn-primary" id="im-save" disabled>Use this icon</button>
+    </div>`, true);
+
+  const preview = () => {
+    const box = $("#im-preview", modal);
+    box.innerHTML = "";
+    box.appendChild(renderIcon(pick.block, pick.background, pick.style, 256));
+  };
+
+  const drawBlockChoices = () => {
+    const grid = $("#im-blocks", modal);
+    grid.innerHTML = "";
+    blockCache.forEach(block => {
+      const button = document.createElement("button");
+      button.className = "block-choice" + (block === pick.block ? " on" : "");
+      button.title = block.name;
+      button.appendChild(renderBlock(block, 96, pick.style));
+      button.onclick = () => {
+        pick.block = block;
+        grid.querySelectorAll(".block-choice").forEach(b => b.classList.toggle("on", b === button));
+        preview();
+      };
+      grid.appendChild(button);
+    });
+  };
+
+  $("#im-bgs", modal).onclick = e => {
+    const swatch = e.target.closest("[data-bg]");
+    if (!swatch) return;
+    pick.background = swatch.dataset.bg;
+    modal.querySelectorAll(".swatch").forEach(s => s.classList.toggle("on", s === swatch));
+    preview();
+  };
+  $("#im-style", modal).onclick = e => {
+    const button = e.target.closest("[data-style]");
+    if (!button || !blockCache) return;
+    pick.style = button.dataset.style;
+    modal.querySelectorAll("[data-style]").forEach(b => b.classList.toggle("on", b === button));
+    drawBlockChoices();
+    preview();
+  };
+  $("#im-upload", modal).onclick = async () => {
+    const picked = await api("pick_image").catch(showError);
+    if (!picked) return;
+    closeModal();
+    onUpload(picked);
+  };
+  $("#im-cancel", modal).onclick = closeModal;
+  $("#im-save", modal).onclick = () => {
+    const dataUrl = renderIcon(pick.block, pick.background, pick.style, 256).toDataURL("image/png");
+    closeModal();
+    onSave(dataUrl);
+  };
+
+  preview();
+  try {
+    await loadBlocks();
+    pick.block = blockCache[0];
+    drawBlockChoices();
+    preview();
+    $("#im-save", modal).disabled = false;
+  } catch (error) {
+    $("#im-blocks", modal).innerHTML = `<div class="fine">Couldn't load block pictures: ${esc(error.message)}. You can still upload an image.</div>`;
+  }
+}
+
+// --- add presets to an existing instance ---
+
+function openAddPreset(instanceId) {
+  const chosen = new Set();
+  const modal = openModal(`
+    <h2>Add presets</h2>
+    <p class="fine" style="margin-top:0">Mods already in the instance are skipped.</p>
+    <div class="chips" id="ap-presets">
+      ${state.presets.map(p => `<button class="chip" data-preset="${esc(p.id)}">${esc(p.name)} <span>${p.mods.length}</span></button>`).join("")}
+    </div>
+    <div class="modal-actions">
+      <button class="btn" id="ap-cancel">Cancel</button>
+      <button class="btn btn-primary" id="ap-add" disabled>Add mods</button>
+    </div>`);
+  $("#ap-presets", modal).onclick = e => {
+    const chip = e.target.closest("[data-preset]");
+    if (!chip) return;
+    const id = chip.dataset.preset;
+    chosen.has(id) ? chosen.delete(id) : chosen.add(id);
+    chip.classList.toggle("on", chosen.has(id));
+    $("#ap-add", modal).disabled = !chosen.size;
+  };
+  $("#ap-cancel", modal).onclick = closeModal;
+  $("#ap-add", modal).onclick = () => {
+    closeModal();
+    startTask("apply_presets", [instanceId, [...chosen]], { kind: "install", instanceId });
+  };
+}
+
+// --- preset editor ---
+
+async function openPresetEditor(presetId) {
+  let preset = state.presets.find(p => p.id === presetId);
+  let query = "";
+  const modal = openModal(`
+    <h2>Edit preset</h2>
+    <div class="field"><label>Name</label><input class="input" id="pe-name" value="${esc(preset.name)}"></div>
+    <div class="field"><label>Mods in this preset</label><div class="list" id="pe-mods"></div></div>
+    <div class="field"><label>Add mods</label><input class="input" id="pe-search" placeholder="Search Modrinth…" autocomplete="off"></div>
+    <div id="pe-results" class="pe-results"></div>
+    <div class="modal-actions"><button class="btn btn-primary" id="pe-done">Done</button></div>`, true);
+
+  const inPreset = id => preset.mods.some(m => m.project_id === id);
+
+  function drawMods() {
+    $("#pe-mods", modal).innerHTML = preset.mods.length ? preset.mods.map(m => `
+      <div class="mod-row">
+        ${modIcon(m.icon_url, m.title)}
+        <div class="mod-text"><div class="mod-title">${esc(m.title)}</div></div>
+        <button class="icon-btn danger" data-remove="${esc(m.project_id)}" title="Remove">${ICONS.x}</button>
+      </div>`).join("") : `<div class="fine">No mods yet. Search below to add some.</div>`;
+  }
+
+  let hits = [];
+  function drawResults() {
+    $("#pe-results", modal).innerHTML = hits.map(h => `
+      <div class="mod-row">
+        ${modIcon(h.icon_url, h.title)}
+        <div class="mod-text"><div class="mod-title">${esc(h.title)}</div><div class="mod-sub">${esc(h.description)}</div></div>
+        ${inPreset(h.project_id) ? `<button class="btn btn-small" disabled>${ICONS.check} Added</button>`
+          : `<button class="btn btn-small btn-primary" data-add="${esc(h.project_id)}">${ICONS.plus} Add</button>`}
+      </div>`).join("");
+  }
+
+  async function search() {
+    try {
+      hits = (await api("search_any_mods", query)).hits;
+      drawResults();
+    } catch (e) {
+      $("#pe-results", modal).innerHTML = `<div class="fine">${esc(e.message)}</div>`;
+    }
+  }
+
+  modal.addEventListener("click", async e => {
+    const add = e.target.closest("[data-add]");
+    const remove = e.target.closest("[data-remove]");
+    try {
+      if (add) preset = await api("add_preset_mod", preset.id, hits.find(h => h.project_id === add.dataset.add));
+      else if (remove) preset = await api("remove_preset_mod", preset.id, remove.dataset.remove);
+      else return;
+      drawMods();
+      drawResults();
+    } catch (err) { showError(err); }
+  });
+  $("#pe-search", modal).addEventListener("input", debounce(e => { query = e.target.value.trim(); search(); }, 300));
+  $("#pe-done", modal).onclick = async () => {
+    const name = $("#pe-name", modal).value.trim();
+    if (name && name !== preset.name) await api("rename_preset", preset.id, name).catch(showError);
+    closeModal();
+    renderMain();
+  };
+
+  drawMods();
+  search();
+}
+
+async function newPreset() {
+  const answer = await promptBox("New preset", "Name", "e.g. Performance");
+  if (!answer?.value) return;
+  try {
+    const preset = await api("create_preset", answer.value);
+    await refreshPresets();
+    openPresetEditor(preset.id);
+  } catch (e) { showError(e); }
+}
+
+async function presetFromInstance() {
+  const answer = await promptBox("New preset from an instance", "Name", "e.g. My usual mods",
+    `<div class="field"><label>Copy the Modrinth mods from</label><select class="input" name="instance">${instanceOptions()}</select></div>`);
+  if (!answer?.value) return;
+  try {
+    await api("create_preset_from_instance", answer.instance, answer.value);
+    renderMain();
+  } catch (e) { showError(e); }
+}
+
+// --- default Minecraft settings editor ---
+
+// Friendlier names for the settings people change most. Everything else
+// is still listed under "All settings" with its raw name.
+const OPTION_LABELS = {
+  renderDistance: "Render distance (chunks)",
+  simulationDistance: "Simulation distance (chunks)",
+  fov: "Field of view (0 = 70°, 1 = 110°)",
+  guiScale: "GUI scale (0 = auto)",
+  maxFps: "Max framerate (260 = unlimited)",
+  enableVsync: "VSync",
+  gamma: "Brightness (0 to 1)",
+  mouseSensitivity: "Mouse sensitivity (0 to 1)",
+  autoJump: "Auto-jump",
+  soundCategory_master: "Master volume (0 to 1)",
+  soundCategory_music: "Music volume (0 to 1)",
+  lang: "Language",
+  fullscreen: "Fullscreen",
+  graphicsMode: "Graphics (0 fast, 1 fancy, 2 fabulous)",
+  "key_key.sprint": "Key: sprint",
+  "key_key.sneak": "Key: sneak",
+  "key_key.jump": "Key: jump",
+  "key_key.inventory": "Key: inventory",
+};
+
+async function openOptionsEditor() {
+  let pairs;
+  try { pairs = await api("get_default_options"); } catch (e) { return showError(e); }
+  const values = new Map(pairs);
+  const common = Object.keys(OPTION_LABELS).filter(k => values.has(k));
+  const rest = [...values.keys()].filter(k => !OPTION_LABELS[k]);
+
+  const row = key => `
+    <div class="option-row" data-key="${esc(key)}">
+      <label title="${esc(key)}">${esc(OPTION_LABELS[key] || key)}</label>
+      <input class="input" data-option="${esc(key)}" value="${esc(values.get(key))}">
+    </div>`;
+
+  const modal = openModal(`
+    <h2>Default Minecraft settings</h2>
+    <p class="fine" style="margin-top:0">These are copied into new instances, and into any instance you reset to your settings.</p>
+    <input class="input" id="oe-filter" placeholder="Filter settings…" style="margin-bottom:12px">
+    <div class="options-list">
+      ${common.length ? `<div class="section-title" style="margin-top:0">Common</div>${common.map(row).join("")}` : ""}
+      <div class="section-title">All settings</div>
+      ${rest.map(row).join("")}
+    </div>
+    <div class="error-text" id="oe-error"></div>
+    <div class="modal-actions">
+      <button class="btn" id="oe-cancel">Cancel</button>
+      <button class="btn btn-primary" id="oe-save">Save</button>
+    </div>`, true);
+
+  $("#oe-filter", modal).addEventListener("input", e => {
+    const text = e.target.value.toLowerCase();
+    modal.querySelectorAll(".option-row").forEach(r => {
+      const label = r.querySelector("label").textContent.toLowerCase();
+      r.style.display = !text || label.includes(text) || r.dataset.key.toLowerCase().includes(text) ? "" : "none";
+    });
+  });
+  $("#oe-cancel", modal).onclick = closeModal;
+  $("#oe-save", modal).onclick = async () => {
+    // Keep the original order of the file, with the edited values.
+    modal.querySelectorAll("[data-option]").forEach(input => values.set(input.dataset.option, input.value));
+    try {
+      await api("save_default_options", [...values.entries()]);
+      closeModal();
+      toast("Default Minecraft settings saved");
+    } catch (e) {
+      $("#oe-error", modal).textContent = e.message;
+    }
   };
 }
 
@@ -725,13 +1468,18 @@ function showToast(task) {
   } else {
     el.className = "toast";
     el.innerHTML = `<div class="toast-title">${esc(task.title)} ${close}</div><div class="toast-msg">${esc(task.message || "Done")}</div>`;
-    setTimeout(() => removeToast(task.id), 4000);
+    setTimeout(() => removeToast(task.id), 5000);
   }
 }
 
 function removeToast(id) {
   toasts.get(id)?.remove();
   toasts.delete(id);
+}
+
+// A one-off message that isn't tied to a background task.
+function toast(message) {
+  showToast({ id: "msg-" + Date.now(), title: message, state: "done", message: "" });
 }
 
 function showError(error) {
@@ -741,25 +1489,40 @@ function showError(error) {
 // What to do when a background task finishes, by kind.
 const taskKinds = new Map(); // task id -> {kind, ...}
 
-// A quick task can finish before startTask() has recorded what kind it is.
+// A quick task can finish before trackTask() has recorded what kind it is.
 // Keep those results until it has, then handle them.
 const finishedEarly = new Map();
+
+function installSummary(result) {
+  const { installed, missing } = result;
+  let message = installed.length ? `Installed ${installed.join(", ")}` : "Everything was already installed";
+  if (missing.length) message += `. No compatible version of ${missing.join(", ")}`;
+  return message;
+}
 
 function onTask(task) {
   const kind = taskKinds.get(task.id);
   if (!kind && task.state !== "running") finishedEarly.set(task.id, task);
-  if (task.state === "done" && kind?.kind === "install") {
-    state.installing.delete(kind.projectId);
-    const { installed, missing } = task.result;
-    task.message = installed.length > 1 ? `Also installed ${installed.slice(1).join(", ")}` : "Installed";
-    if (missing.length) task.message += `. Couldn't find a compatible ${missing.join(", ")}`;
-    if (state.view.id === kind.instanceId) {
-      if (state.view.name === "browse") loadResults(); else renderMain();
+  const finished = task.state !== "running";
+  const viewing = id => ["instance", "browse"].includes(state.view.name) && state.view.id === id;
+
+  if (finished && (kind?.kind === "install" || kind?.kind === "modpack")) {
+    installing.delete(kind.projectId);
+    const hit = browse.hits.get(kind.projectId);
+    if (task.state === "done") {
+      if (kind.kind === "install") task.message = installSummary(task.result);
+      const done = kind.kind === "install" ? task.result.installed_ids : [kind.projectId];
+      done.forEach(id => { const h = browse.hits.get(id); if (h) h.installed = true; });
+      refreshInstallButtons(done);
+      if (kind.kind === "modpack") refreshInstances();
+      if (viewing(kind.instanceId) && state.view.name === "instance") renderMain();
+    } else if (hit) {
+      refreshInstallButtons([kind.projectId]);
     }
   }
-  if (task.state === "error" && kind?.kind === "install") {
-    state.installing.delete(kind.projectId);
-    if (state.view.name === "browse") loadResults();
+  if (task.state === "done" && kind?.kind === "import") {
+    task.message = `Created ${task.result.instance}`;
+    refreshInstances().then(() => go({ name: "instance", id: task.result.instance }));
   }
   if (task.state === "done" && kind?.kind === "launch") {
     task.message = "Prism is starting Minecraft. Sign in there if it asks.";
@@ -780,15 +1543,23 @@ window.tuff = {
   },
 };
 
+function trackTask(taskId, kind) {
+  taskKinds.set(taskId, kind);
+  if (finishedEarly.has(taskId)) {
+    onTask(finishedEarly.get(taskId));
+    finishedEarly.delete(taskId);
+  }
+}
+
 async function startTask(apiName, args, kind) {
   try {
-    const taskId = await api(apiName, ...args);
-    taskKinds.set(taskId, kind);
-    if (finishedEarly.has(taskId)) {
-      onTask(finishedEarly.get(taskId));
-      finishedEarly.delete(taskId);
-    }
+    trackTask(await api(apiName, ...args), kind);
   } catch (error) {
+    // It never started: put any "Installing…" button back.
+    if (kind.projectId) {
+      installing.delete(kind.projectId);
+      refreshInstallButtons([kind.projectId]);
+    }
     showError(error);
   }
 }
@@ -797,9 +1568,12 @@ async function startTask(apiName, args, kind) {
 
 const actions = {
   "go-home": () => go({ name: "home" }),
-  "go-settings": () => go({ name: "settings" }),
-  "open-instance": el => go({ name: "instance", id: el.dataset.id }),
-  "browse": el => { browse.query = ""; browse.offset = 0; go({ name: "browse", id: el.dataset.id }); },
+  "go-settings": el => go({ name: "settings", section: el.dataset.section || state.view.section || "theme" }),
+  "settings-section": el => go({ name: "settings", section: el.dataset.section }),
+  "open-instance": el => go({ name: "instance", id: el.dataset.id, tab: state.view.tab }),
+  "instance-tab": el => go({ ...state.view, tab: el.dataset.tab }),
+  "browse": el => { browse.query = ""; browse.offset = 0; go({ name: "browse", id: el.dataset.id, type: el.dataset.type }); },
+  "browse-tab": el => { browse.query = ""; browse.offset = 0; go({ ...state.view, type: el.dataset.type }); },
   "create-instance": () => openCreateInstance(),
   "instance-settings": el => openInstanceSettings(el.dataset.id),
   "open-folder": el => api("open_instance_folder", el.dataset.id).catch(showError),
@@ -810,28 +1584,32 @@ const actions = {
   "sign-in": () => startTask("sign_in", [], { kind: "sign-in" }),
   "reinstall-prism": () => startTask("reinstall_prism", [], { kind: "prism" }),
 
-  "toggle-mod": async el => {
-    const enable = el.dataset.enabled !== "true";
-    await api("set_mod_enabled", el.dataset.id, el.dataset.file, enable).catch(showError);
+  "toggle-content": async el => {
+    const { id, type, file } = el.dataset;
+    await api("set_content_enabled", id, type, file, el.dataset.enabled !== "true").catch(showError);
     renderMain();
   },
-  "delete-mod": async el => {
-    if (!await confirmBox(`Delete ${el.dataset.title}?`, `The file ${el.dataset.file} will be deleted from this instance.`)) return;
-    await api("delete_mod", el.dataset.id, el.dataset.file).catch(showError);
+  "delete-content": async el => {
+    const { id, type, file, title } = el.dataset;
+    if (!await confirmBox(`Delete ${title}?`, `The file ${file} will be deleted from this instance.`)) return;
+    await api("delete_content", id, type, file).catch(showError);
     renderMain();
   },
-  "install-mod": el => {
-    const { id, project, title } = el.dataset;
-    state.installing.add(project);
-    el.outerHTML = `<button class="btn" disabled>Installing…</button>`;
-    startTask("install_mod", [id, project, title], { kind: "install", projectId: project, instanceId: id });
-  },
+  "install-content": el => installFromBrowse(el),
+  "add-preset": el => openAddPreset(el.dataset.id),
   "page": el => {
     browse.offset = Math.max(0, browse.offset + Number(el.dataset.step) * browse.perPage);
     $("#main").scrollTop = 0;
     loadResults();
   },
 
+  "pick-theme": async el => {
+    const { name, ...colours } = THEMES[Number(el.dataset.index)];
+    state.settings.theme = colours;
+    applyTheme(colours);
+    renderMain();
+    await api("save_theme", colours).catch(showError);
+  },
   "reset-theme": async () => {
     state.settings.theme = await api("reset_theme");
     applyTheme(state.settings.theme);
@@ -841,6 +1619,25 @@ const actions = {
   "add-home": () => addHomeItem(),
   "remove-home": async el => { await api("remove_home_item", el.dataset.id).catch(showError); renderMain(); },
   "move-home": async el => { await api("move_home_item", el.dataset.id, Number(el.dataset.step)).catch(showError); renderMain(); },
+
+  "save-defaults": () => saveDefaults(),
+  "edit-options": () => openOptionsEditor(),
+  "open-defaults-folder": () => api("open_defaults_folder").catch(showError),
+  "clear-defaults": async el => {
+    const what = el.dataset.kind === "options" ? "default Minecraft settings" : "default config folder";
+    if (!await confirmBox(`Clear your ${what}?`, "Instances that already have them keep their copies.", "Clear")) return;
+    await api("clear_defaults", el.dataset.kind).catch(showError);
+    renderMain();
+  },
+  "new-preset": () => newPreset(),
+  "preset-from-instance": () => presetFromInstance(),
+  "edit-preset": el => openPresetEditor(el.dataset.id),
+  "delete-preset": async el => {
+    if (!await confirmBox(`Delete the preset ${el.dataset.name}?`, "Instances made from it keep their mods.")) return;
+    await api("delete_preset", el.dataset.id).catch(showError);
+    renderMain();
+  },
+
   "close-toast": el => removeToast(el.dataset.id),
 };
 

@@ -22,7 +22,12 @@ _lock = threading.Lock()
 
 
 def _defaults() -> dict:
-    return {"theme": dict(DEFAULT_THEME), "home": []}
+    return {
+        "theme": dict(DEFAULT_THEME),
+        "home": [],
+        # Copy your saved Minecraft settings and configs into new instances
+        "apply_defaults_to_new": True,
+    }
 
 
 def load() -> dict:
@@ -41,6 +46,16 @@ def save(settings: dict) -> None:
     temp = target.with_suffix(".tmp")
     temp.write_text(json.dumps(settings, indent=2))
     temp.replace(target)
+
+
+def set_value(key: str, value) -> None:
+    """Change a simple on/off setting."""
+    if key not in ("apply_defaults_to_new",):
+        raise ValueError(f"Unknown setting {key!r}")
+    with _lock:
+        settings = load()
+        settings[key] = value
+        save(settings)
 
 
 def set_theme(theme: dict) -> dict:

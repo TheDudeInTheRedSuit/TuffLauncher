@@ -15,10 +15,14 @@ import re
 import shutil
 import subprocess
 import sys
+import time
 import uuid
 from pathlib import Path
 
-from . import cfgfile, paths, versions
+from . import cfgfile, net, paths, versions
+
+# Written by modpack.py when a Modrinth modpack is installed into an instance.
+PACK_RECORD = "tufflauncher-pack.json"
 
 
 class InstanceError(Exception):
@@ -42,8 +46,19 @@ def game_dir(instance_id: str) -> Path:
     return old_style if old_style.is_dir() else root / "minecraft"
 
 
-def mods_dir(instance_id: str) -> Path:
-    folder = game_dir(instance_id) / "mods"
+def inside(base: Path, relative: str) -> Path:
+    """Join a path that came from outside (a modpack, the page) onto base,
+    refusing anything that would land outside base, like '../../x'."""
+    target = (base / relative).resolve()
+    if not target.is_relative_to(base.resolve()) or target == base.resolve():
+        raise InstanceError(f"Refused an unsafe file path: {relative}")
+    return target
+
+
+def backup_folder(instance_id: str, label: str) -> Path:
+    """A fresh folder for copies of things we are about to replace."""
+    stamp = time.strftime("%Y-%m-%d_%H-%M-%S")
+    folder = instance_dir(instance_id) / "tuff-backups" / f"{stamp}-{label}"
     folder.mkdir(parents=True, exist_ok=True)
     return folder
 
@@ -79,6 +94,16 @@ def image_data_url(path: Path | None) -> str | None:
     return f"data:{kind};base64,{base64.b64encode(path.read_bytes()).decode()}"
 
 
+def _modpack(root: Path) -> dict | None:
+    """Name and version of the Modrinth modpack in this instance, if any."""
+    try:
+        record = json.loads((root / PACK_RECORD).read_text())
+    except (FileNotFoundError, json.JSONDecodeError):
+        return None
+    return {"name": record.get("name"), "version": record.get("version_number"),
+            "project_id": record.get("project_id")}
+
+
 def _summary(root: Path) -> dict:
     cfg = cfgfile.read(root / "instance.cfg")
     pack = _read_pack(root)
@@ -88,6 +113,7 @@ def _summary(root: Path) -> dict:
         "icon": image_data_url(_icon_file(cfg.get("iconKey", ""))),
         "last_played": int(cfg.get("lastLaunchTime") or 0),   # ms, written by Prism
         "time_played": int(cfg.get("totalTimePlayed") or 0),  # seconds
+        "modpack": _modpack(root),
         **pack,
         "loader_name": versions.LOADER_NAMES.get(pack["loader"], pack["loader"]),
     }
@@ -133,8 +159,16 @@ def _pack_components(mc_version: str, loader: str, loader_version: str | None) -
     return components
 
 
+def write_components(instance_id: str, mc_version: str, loader: str, loader_version: str | None) -> None:
+    """(Re)write mmc-pack.json. Prism fills in anything else it needs,
+    like LWJGL, the next time it loads the instance."""
+    pack = {"formatVersion": 1, "components": _pack_components(mc_version, loader, loader_version)}
+    (instance_dir(instance_id) / "mmc-pack.json").write_text(json.dumps(pack, indent=4))
+
+
 def create_instance(name: str, mc_version: str, loader: str = "vanilla",
-                    loader_version: str | None = None, icon_path: str | None = None) -> dict:
+                    loader_version: str | None = None, icon_path: str | None = None,
+                    icon_data: str | None = None) -> dict:
     name = name.strip()
     if not name:
         raise InstanceError("Give the instance a name")
@@ -151,12 +185,13 @@ def create_instance(name: str, mc_version: str, loader: str = "vanilla",
     root = paths.instances_dir() / instance_id
     (root / "minecraft" / "mods").mkdir(parents=True)
 
-    pack = {"formatVersion": 1, "components": _pack_components(mc_version, loader, loader_version)}
-    (root / "mmc-pack.json").write_text(json.dumps(pack, indent=4))
     cfgfile.update(root / "instance.cfg", {"InstanceType": "OneSix", "name": name, "iconKey": "default"})
+    write_components(instance_id, mc_version, loader, loader_version)
 
     if icon_path:
         set_icon(instance_id, icon_path)
+    elif icon_data:
+        set_icon_from_data_url(instance_id, icon_data)
     return get_instance(instance_id)
 
 
@@ -199,6 +234,30 @@ def set_icon(instance_id: str, image_path: str) -> dict:
     if old and old.name.startswith("tuff-"):
         old.unlink(missing_ok=True)  # only delete icons we created
     return get_instance(instance_id)
+
+
+def set_icon_from_url(instance_id: str, url: str) -> None:
+    suffix = Path(url.split("?")[0]).suffix.lower() or ".png"
+    temp = paths.cache_dir() / f"icon-{uuid.uuid4().hex[:8]}{suffix}"
+    net.download(url, temp)
+    try:
+        set_icon(instance_id, str(temp))
+    finally:
+        temp.unlink(missing_ok=True)
+
+
+def set_icon_from_data_url(instance_id: str, data_url: str) -> dict:
+    """Save a picture made in the page (the icon maker draws it on a canvas
+    and sends it as a 'data:image/png;base64,...' string)."""
+    header, _, encoded = data_url.partition(",")
+    if not header.startswith("data:image/png;base64"):
+        raise InstanceError("The icon must be a PNG image")
+    temp = paths.cache_dir() / f"icon-{uuid.uuid4().hex[:8]}.png"
+    temp.write_bytes(base64.b64decode(encoded))
+    try:
+        return set_icon(instance_id, str(temp))
+    finally:
+        temp.unlink(missing_ok=True)
 
 
 def delete_instance(instance_id: str) -> None:

@@ -6,11 +6,12 @@ In the page, every public method below is available as
 
 import functools
 import os
+import sys
 from pathlib import Path
 
 import webview
 
-from backend import instances, modrinth, mods, paths, prism, settings, versions
+from backend import blocks, content, defaults, instances, modpack, modrinth, paths, presets, prism, settings, versions
 from backend.tasks import TaskRunner, friendly_error
 
 
@@ -63,13 +64,48 @@ class Api:
 
     @api_call
     def create_instance(self, data):
-        return instances.create_instance(
+        """Create the instance, copy in your defaults, then (in the background)
+        install any presets picked. Returns {instance, task}; task is None
+        when there was nothing to install."""
+        inst = instances.create_instance(
             name=data.get("name", ""),
             mc_version=data.get("mc_version"),
             loader=data.get("loader", "vanilla"),
             loader_version=data.get("loader_version") or None,
             icon_path=data.get("icon_path") or None,
+            icon_data=data.get("icon_data") or None,
         )
+        if data.get("use_defaults") and defaults.has_any():
+            defaults.apply_to_instance(inst["id"], backup=False)
+        task = None
+        if data.get("presets"):
+            task = self._tasks.start(f"Adding presets to {inst['name']}",
+                                     lambda report: presets.install(inst["id"], data["presets"], report))
+        return {"instance": inst, "task": task}
+
+    @api_call
+    def pick_mrpack(self):
+        chosen = self._window.create_file_dialog(
+            webview.FileDialog.OPEN, file_types=("Modrinth modpacks (*.mrpack)",))
+        return str(chosen[0]) if chosen else None
+
+    @api_call
+    def import_mrpack(self, path, use_defaults=True):
+        """Create a new instance from a .mrpack file, in the background."""
+        def job(report):
+            instance_id = modpack.create_from_file(Path(path), report)
+            if use_defaults and defaults.has_any():
+                # The pack's own configs matter for it to work, so only add
+                # config files the pack doesn't already have.
+                defaults.apply_to_instance(instance_id, overwrite_config=False, backup=False)
+            return {"instance": instance_id}
+        return self._tasks.start(f"Importing {Path(path).stem}", job)
+
+    @api_call
+    def install_modpack(self, instance_id, project_id, title):
+        """Turn an existing instance into a Modrinth modpack, in the background."""
+        return self._tasks.start(f"Installing {title}",
+                                 lambda report: modpack.install_from_modrinth(instance_id, project_id, report))
 
     @api_call
     def update_instance(self, instance_id, data):
@@ -102,6 +138,17 @@ class Api:
         return instances.set_icon(instance_id, image_path)
 
     @api_call
+    def set_instance_icon_data(self, instance_id, data_url):
+        """Save an icon made with the icon maker."""
+        return instances.set_icon_from_data_url(instance_id, data_url)
+
+    @api_call
+    def get_blocks(self):
+        """Block pictures for the icon maker. The first call may take a few
+        seconds if the textures have to be fetched."""
+        return blocks.block_list()
+
+    @api_call
     def open_instance_folder(self, instance_id):
         instances.open_in_file_manager(instances.game_dir(instance_id))
 
@@ -123,34 +170,115 @@ class Api:
     def loader_versions(self, loader, mc_version):
         return versions.loader_versions(loader, mc_version)
 
-    # ---------- mods ----------
+    # ---------- content: mods, resource packs, shaders ----------
+    # content_type is a Modrinth project type: mod, resourcepack, shader (or modpack for search)
 
     @api_call
-    def list_mods(self, instance_id):
-        return mods.list_mods(instance_id)
+    def list_content(self, instance_id, content_type):
+        return content.list_content(instance_id, content_type)
 
     @api_call
-    def set_mod_enabled(self, instance_id, file_name, enabled):
-        return mods.set_enabled(instance_id, file_name, enabled)
+    def set_content_enabled(self, instance_id, content_type, file_name, enabled):
+        return content.set_enabled(instance_id, content_type, file_name, enabled)
 
     @api_call
-    def delete_mod(self, instance_id, file_name):
-        mods.delete_mod(instance_id, file_name)
+    def delete_content(self, instance_id, content_type, file_name):
+        content.delete(instance_id, content_type, file_name)
 
     @api_call
-    def search_mods(self, instance_id, query, offset=0):
+    def search_content(self, instance_id, content_type, query, offset=0):
+        """Search Modrinth for things that fit this instance. Modpacks aren't
+        filtered by version, since installing one changes the version."""
         info = instances.get_instance(instance_id)
-        result = modrinth.search(query, info["mc_version"], info["loader"], offset)
-        installed = mods.installed_project_ids(instance_id)
+        mc = None if content_type == "modpack" else info["mc_version"]
+        result = modrinth.search(query, content_type, mc, info["loader"], offset)
+        installed = content.installed_project_ids(instance_id)
+        current_pack = (info.get("modpack") or {}).get("project_id")
         for hit in result["hits"]:
-            hit["installed"] = hit["project_id"] in installed
+            hit["installed"] = hit["project_id"] in installed or hit["project_id"] == current_pack
         return result
 
     @api_call
-    def install_mod(self, instance_id, project_id, title):
+    def install_content(self, instance_id, content_type, project_id, title):
         """Starts in the background; returns a task id."""
         return self._tasks.start(f"Installing {title}",
-                                 lambda report: mods.install(instance_id, project_id, report))
+                                 lambda report: content.install(instance_id, content_type, [project_id], report))
+
+    @api_call
+    def search_any_mods(self, query, offset=0):
+        """Search every mod on Modrinth (for building presets)."""
+        return modrinth.search(query, "mod", offset=offset)
+
+    # ---------- default Minecraft settings and configs ----------
+
+    @api_call
+    def get_defaults(self):
+        return defaults.status()
+
+    @api_call
+    def save_defaults(self, instance_id, options, config):
+        return defaults.save_from_instance(instance_id, bool(options), bool(config))
+
+    @api_call
+    def clear_defaults(self, kind):
+        return defaults.clear(kind)
+
+    @api_call
+    def apply_defaults(self, instance_id, options, config):
+        defaults.apply_to_instance(instance_id, options=bool(options), config=bool(config))
+
+    @api_call
+    def get_default_options(self):
+        return list(defaults.read_options().items())
+
+    @api_call
+    def save_default_options(self, pairs):
+        defaults.write_options(dict(pairs))
+
+    @api_call
+    def open_defaults_folder(self):
+        instances.open_in_file_manager(defaults.folder())
+
+    @api_call
+    def set_setting(self, key, value):
+        settings.set_value(key, value)
+
+    # ---------- mod presets ----------
+
+    @api_call
+    def list_presets(self):
+        return presets.list_presets()
+
+    @api_call
+    def create_preset(self, name):
+        return presets.create(name)
+
+    @api_call
+    def create_preset_from_instance(self, instance_id, name):
+        return presets.create_from_instance(instance_id, name)
+
+    @api_call
+    def rename_preset(self, preset_id, name):
+        return presets.rename(preset_id, name)
+
+    @api_call
+    def delete_preset(self, preset_id):
+        presets.delete(preset_id)
+
+    @api_call
+    def add_preset_mod(self, preset_id, mod):
+        return presets.add_mod(preset_id, mod)
+
+    @api_call
+    def remove_preset_mod(self, preset_id, project_id):
+        return presets.remove_mod(preset_id, project_id)
+
+    @api_call
+    def apply_presets(self, instance_id, preset_ids):
+        """Add presets to an existing instance, in the background."""
+        name = instances.get_instance(instance_id)["name"]
+        return self._tasks.start(f"Adding presets to {name}",
+                                 lambda report: presets.install(instance_id, preset_ids, report))
 
     # ---------- playing ----------
 
@@ -247,7 +375,10 @@ def main():
     )
     api._attach(window)
     # TUFF_DEBUG=1 python main.py opens the web inspector (right-click > Inspect).
-    webview.start(debug=bool(os.environ.get("TUFF_DEBUG")))
+    # On Linux the packaged app ships Qt's web view (GTK's can't be bundled),
+    # so ask for it by name. Mac and Windows use the system's web view.
+    gui = "qt" if sys.platform.startswith("linux") else None
+    webview.start(gui=gui, debug=bool(os.environ.get("TUFF_DEBUG")))
 
 
 if __name__ == "__main__":

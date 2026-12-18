@@ -1,11 +1,12 @@
-"""The mods inside an instance: list, enable/disable, delete and install.
+"""The content inside an instance: mods, resource packs and shader packs.
+List them, enable/disable, delete and install from Modrinth.
 
 Disabling works the same way as in Prism: the file is renamed from
 `name.jar` to `name.jar.disabled`, so the game skips it.
 
-To show each mod's Modrinth name and icon we hash the file and ask Modrinth
-which version has that hash. Answers are saved in tufflauncher-mods.json in the
-instance folder so we only ask once per file.
+To show each file's Modrinth name and icon we hash the file and ask Modrinth
+which version has that hash. Answers are saved in tufflauncher-content.json in
+the instance folder so we only ask once per file.
 """
 
 import json
@@ -16,15 +17,34 @@ from pathlib import Path
 
 from . import instances, modrinth, net
 
+# Modrinth project type -> folder inside the game folder, and file endings.
+TYPES = {
+    "mod": {"folder": "mods", "endings": (".jar", ".zip"), "name": "mod"},
+    "resourcepack": {"folder": "resourcepacks", "endings": (".zip",), "name": "resource pack"},
+    "shader": {"folder": "shaderpacks", "endings": (".zip",), "name": "shader pack"},
+}
+
 DISABLED = ".disabled"
-CACHE_NAME = "tufflauncher-mods.json"
+CACHE_NAME = "tufflauncher-content.json"
 RECHECK_UNKNOWN_SECONDS = 24 * 60 * 60  # files Modrinth didn't know: ask again daily
 
 _lock = threading.Lock()
 
 
-class ModError(Exception):
+class ContentError(Exception):
     pass
+
+
+def _type_info(content_type: str) -> dict:
+    if content_type not in TYPES:
+        raise ContentError(f"Unknown content type {content_type!r}")
+    return TYPES[content_type]
+
+
+def content_dir(instance_id: str, content_type: str) -> Path:
+    folder = instances.game_dir(instance_id) / _type_info(content_type)["folder"]
+    folder.mkdir(parents=True, exist_ok=True)
+    return folder
 
 
 # ---------- the per-instance cache ----------
@@ -38,7 +58,7 @@ def _load_cache(instance_id: str) -> dict:
         cache = json.loads(_cache_path(instance_id).read_text())
     except (FileNotFoundError, json.JSONDecodeError):
         cache = {}
-    # hashes:   file name -> {size, mtime, sha512}, so we don't rehash unchanged files
+    # hashes:   "folder/file name" -> {size, mtime, sha512}, so unchanged files aren't rehashed
     # projects: sha512 -> Modrinth info, or {"unknown": time} if Modrinth didn't know it
     cache.setdefault("hashes", {})
     cache.setdefault("projects", {})
@@ -56,25 +76,29 @@ def _base_name(file_name: str) -> str:
     return file_name[:-len(DISABLED)] if file_name.endswith(DISABLED) else file_name
 
 
-def _mod_files(instance_id: str) -> list[Path]:
-    folder = instances.mods_dir(instance_id)
-    return sorted(p for p in folder.iterdir()
-                  if p.is_file() and _base_name(p.name).endswith((".jar", ".zip")))
+def _cache_key(path: Path) -> str:
+    return f"{path.parent.name}/{_base_name(path.name)}"
 
 
-def _safe_mod_path(instance_id: str, file_name: str) -> Path:
+def _files(instance_id: str, content_type: str) -> list[Path]:
+    endings = _type_info(content_type)["endings"]
+    folder = content_dir(instance_id, content_type)
+    return sorted(p for p in folder.iterdir() if p.is_file() and _base_name(p.name).endswith(endings))
+
+
+def _safe_path(instance_id: str, content_type: str, file_name: str) -> Path:
     """File names come from the page: refuse anything that isn't a plain
-    file directly inside this instance's mods folder."""
-    folder = instances.mods_dir(instance_id).resolve()
+    file directly inside this instance's content folder."""
+    folder = content_dir(instance_id, content_type).resolve()
     path = (folder / file_name).resolve()
     if path.parent != folder or not path.is_file():
-        raise ModError(f"Can't find mod file {file_name!r}")
+        raise ContentError(f"Can't find {file_name!r}")
     return path
 
 
 def _hash_of(path: Path, cache: dict) -> str:
     stat = path.stat()
-    key = _base_name(path.name)
+    key = _cache_key(path)
     known = cache["hashes"].get(key)
     if known and known["size"] == stat.st_size and known["mtime"] == stat.st_mtime:
         return known["sha512"]
@@ -115,16 +139,16 @@ def _identify_unknown(hashes: list[str], cache: dict) -> None:
 
 
 def _pretty_file_name(file_name: str) -> str:
-    """A readable name for mods Modrinth doesn't know: 'my-mod-1.2.jar' -> 'my-mod-1.2'."""
+    """A readable name for files Modrinth doesn't know: 'my-mod-1.2.jar' -> 'my-mod-1.2'."""
     return os.path.splitext(_base_name(file_name))[0]
 
 
-# ---------- public functions ----------
+# ---------- listing, toggling, deleting ----------
 
-def list_mods(instance_id: str) -> list[dict]:
+def list_content(instance_id: str, content_type: str) -> list[dict]:
     with _lock:
         cache = _load_cache(instance_id)
-        files = _mod_files(instance_id)
+        files = _files(instance_id, content_type)
         digests = {path.name: _hash_of(path, cache) for path in files}
         try:
             _identify_unknown(list(digests.values()), cache)
@@ -142,36 +166,35 @@ def list_mods(instance_id: str) -> list[dict]:
             "icon_url": info.get("icon_url"),
             "project_id": info.get("project_id"),
             "version_number": info.get("version_number"),
-            "slug": info.get("slug"),
             "on_modrinth": bool(info.get("project_id")),
         })
     return sorted(result, key=lambda m: m["title"].lower())
 
 
 def installed_project_ids(instance_id: str) -> set[str]:
-    """Modrinth projects already in this instance, from the cache only (fast)."""
+    """Modrinth projects already in this instance (any type), from the cache
+    only, so it's fast. Files not looked up yet are missed until the list loads."""
     cache = _load_cache(instance_id)
-    current = {_base_name(p.name) for p in _mod_files(instance_id)}
+    current = {_cache_key(p) for t in TYPES for p in _files(instance_id, t)}
     ids = set()
-    for name, entry in cache["hashes"].items():
+    for key, entry in cache["hashes"].items():
         info = cache["projects"].get(entry["sha512"]) or {}
-        if name in current and info.get("project_id"):
+        if key in current and info.get("project_id"):
             ids.add(info["project_id"])
     return ids
 
 
-def set_enabled(instance_id: str, file_name: str, enabled: bool) -> str:
-    path = _safe_mod_path(instance_id, file_name)
-    is_enabled = not path.name.endswith(DISABLED)
-    if is_enabled == enabled:
+def set_enabled(instance_id: str, content_type: str, file_name: str, enabled: bool) -> str:
+    path = _safe_path(instance_id, content_type, file_name)
+    if (not path.name.endswith(DISABLED)) == enabled:
         return path.name
     new_name = _base_name(path.name) if enabled else path.name + DISABLED
     path.rename(path.with_name(new_name))
     return new_name
 
 
-def delete_mod(instance_id: str, file_name: str) -> None:
-    _safe_mod_path(instance_id, file_name).unlink()
+def delete(instance_id: str, content_type: str, file_name: str) -> None:
+    _safe_path(instance_id, content_type, file_name).unlink()
 
 
 # ---------- installing with dependencies ----------
@@ -190,62 +213,63 @@ def _required_dependency_ids(version: dict) -> list[tuple[str, str | None]]:
     return deps
 
 
-def _choose_version(project_id: str, pinned_version_id: str | None, mc: str, loader: str) -> dict | None:
+def _choose_version(content_type: str, project_id: str, pinned_version_id: str | None,
+                    mc: str, loader: str) -> dict | None:
     """Use the exact version a mod asks for if it fits this instance,
     otherwise the best version that does."""
     if pinned_version_id:
         pinned = modrinth.get_version(pinned_version_id)
-        if modrinth.is_compatible(pinned, mc, loader):
+        if modrinth.is_compatible(pinned, mc, loader if content_type == "mod" else None):
             return pinned
-    return modrinth.best_version(project_id, mc, loader)
+    return modrinth.best_version(project_id, mc, loader if content_type == "mod" else None)
 
 
-def plan_install(instance_id: str, project_id: str) -> tuple[list[dict], list[str]]:
-    """Work out every version to download: the mod plus its required
-    dependencies (and theirs), skipping anything already installed.
-    Returns (versions to install, dependency ids we couldn't satisfy)."""
+def _plan(instance_id: str, content_type: str, project_ids: list[str], strict: bool):
+    """Work out every version to download: the chosen projects plus (for
+    mods) their required dependencies, and theirs, skipping anything already
+    installed. strict=True (one project picked in Browse) turns problems into
+    errors; strict=False (a preset) skips them and reports them instead.
+    Returns (versions to install, ids of projects with no compatible version)."""
     info = instances.get_instance(instance_id)
     mc, loader = info["mc_version"], info["loader"]
-    if loader == "vanilla":
-        raise ModError("This is a vanilla instance. Create one with a mod loader to add mods.")
+    if content_type == "mod" and loader == "vanilla":
+        raise ContentError("This is a vanilla instance. Create one with a mod loader to add mods.")
 
     already = installed_project_ids(instance_id)
-    if project_id in already:
-        raise ModError("That mod is already installed")
+    if strict and project_ids[0] in already:
+        raise ContentError(f"That {TYPES[content_type]['name']} is already installed")
 
-    queue: list[tuple[str, str | None]] = [(project_id, None)]
+    queue: list[tuple[str, str | None]] = [(pid, None) for pid in project_ids]
     planned: dict[str, dict] = {}
     missing: list[str] = []
     while queue:
         pid, pinned = queue.pop(0)
-        if pid in planned or pid in already:
+        if pid in planned or pid in already or pid in missing:
             continue
-        version = _choose_version(pid, pinned, mc, loader)
+        version = _choose_version(content_type, pid, pinned, mc, loader)
         if version is None:
-            if pid == project_id:
-                raise ModError(f"No version of this mod works with {info['loader_name']} {mc}")
+            if strict and pid in project_ids:
+                where = f"{info['loader_name']} {mc}" if content_type == "mod" else f"Minecraft {mc}"
+                raise ContentError(f"No version of this {TYPES[content_type]['name']} works with {where}")
             missing.append(pid)
             continue
         planned[pid] = version
-        queue.extend(_required_dependency_ids(version))
+        if content_type == "mod":
+            queue.extend(_required_dependency_ids(version))
     return list(planned.values()), missing
 
 
-def install(instance_id: str, project_id: str, report=lambda message, fraction=None: None) -> dict:
+def install(instance_id: str, content_type: str, project_ids: list[str],
+            report=lambda message, fraction=None: None, strict: bool = True) -> dict:
     report("Working out dependencies…")
-    to_install, missing = plan_install(instance_id, project_id)
+    to_install, missing = _plan(instance_id, content_type, project_ids, strict)
 
-    projects = {p["id"]: p for p in modrinth.get_projects([v["project_id"] for v in to_install])}
-    if missing:
-        missing_names = [p["title"] for p in modrinth.get_projects(missing)]
-    else:
-        missing_names = []
-
-    folder = instances.mods_dir(instance_id)
+    projects = {p["id"]: p for p in modrinth.get_projects([v["project_id"] for v in to_install] + missing)}
+    folder = content_dir(instance_id, content_type)
     installed = []
     for n, version in enumerate(to_install):
         project = projects.get(version["project_id"], {})
-        title = project.get("title", version.get("name", "mod"))
+        title = project.get("title", version.get("name", "file"))
         file = modrinth.primary_file(version)
         if not file:
             continue
@@ -257,11 +281,15 @@ def install(instance_id: str, project_id: str, report=lambda message, fraction=N
         progress(0)
         net.download(file["url"], folder / file_name, sha512=file["hashes"].get("sha512"),
                      sha1=file["hashes"].get("sha1"), on_progress=progress)
-        installed.append(title)
+        installed.append({"project_id": version["project_id"], "title": title})
         _remember(instance_id, folder / file_name, file["hashes"].get("sha512"), version, project)
 
     report("Done", 1)
-    return {"installed": installed, "missing": missing_names}
+    return {
+        "installed": [i["title"] for i in installed],
+        "installed_ids": [i["project_id"] for i in installed],
+        "missing": [projects[pid]["title"] for pid in missing if pid in projects],
+    }
 
 
 def _remember(instance_id: str, path: Path, sha512: str, version: dict, project: dict) -> None:
@@ -269,6 +297,6 @@ def _remember(instance_id: str, path: Path, sha512: str, version: dict, project:
     with _lock:
         cache = _load_cache(instance_id)
         stat = path.stat()
-        cache["hashes"][path.name] = {"size": stat.st_size, "mtime": stat.st_mtime, "sha512": sha512}
+        cache["hashes"][_cache_key(path)] = {"size": stat.st_size, "mtime": stat.st_mtime, "sha512": sha512}
         cache["projects"][sha512] = _project_info(version, project)
         _save_cache(instance_id, cache)

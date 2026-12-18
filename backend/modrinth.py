@@ -17,11 +17,15 @@ def loaders_for(loader: str) -> list[str]:
     return [loader]
 
 
-def search(query: str, mc_version: str, loader: str, offset: int = 0, limit: int = 20,
-           project_type: str = "mod") -> dict:
+def search(query: str, project_type: str = "mod", mc_version: str | None = None,
+           loader: str | None = None, offset: int = 0, limit: int = 20) -> dict:
+    """Search Modrinth. mc_version and loader narrow the results when given.
+    The loader only matters for mods; packs and shaders don't use it."""
     # Facets: the outer list is AND, each inner list is OR.
-    facets = [[f"project_type:{project_type}"], [f"versions:{mc_version}"]]
-    if loader != "vanilla":
+    facets = [[f"project_type:{project_type}"]]
+    if mc_version:
+        facets.append([f"versions:{mc_version}"])
+    if loader and loader != "vanilla" and project_type == "mod":
         facets.append([f"categories:{name}" for name in loaders_for(loader)])
     params = {"query": query, "facets": json.dumps(facets), "offset": offset, "limit": limit,
               "index": "relevance" if query else "downloads"}
@@ -41,13 +45,17 @@ def search(query: str, mc_version: str, loader: str, offset: int = 0, limit: int
     }
 
 
-def compatible_versions(project_id: str, mc_version: str, loader: str) -> list[dict]:
-    """All versions of a project that fit this instance, newest first."""
-    params = {"loaders": json.dumps(loaders_for(loader)), "game_versions": json.dumps([mc_version])}
+def compatible_versions(project_id: str, mc_version: str | None, loader: str | None) -> list[dict]:
+    """Versions of a project that fit, newest first. None means 'any'."""
+    params = {}
+    if loader:
+        params["loaders"] = json.dumps(loaders_for(loader))
+    if mc_version:
+        params["game_versions"] = json.dumps([mc_version])
     return net.get_json(f"{API}/project/{project_id}/version", params)
 
 
-def best_version(project_id: str, mc_version: str, loader: str) -> dict | None:
+def best_version(project_id: str, mc_version: str | None, loader: str | None) -> dict | None:
     """Prefer the newest full release, and fall back to betas only if needed."""
     options = compatible_versions(project_id, mc_version, loader)
     return next((v for v in options if v.get("version_type") == "release"), options[0] if options else None)
@@ -57,9 +65,14 @@ def get_version(version_id: str) -> dict:
     return net.get_json(f"{API}/version/{version_id}")
 
 
-def is_compatible(version: dict, mc_version: str, loader: str) -> bool:
-    return (mc_version in version.get("game_versions", [])
-            and bool(set(version.get("loaders", [])) & set(loaders_for(loader))))
+def is_compatible(version: dict, mc_version: str, loader: str | None) -> bool:
+    if mc_version not in version.get("game_versions", []):
+        return False
+    return loader is None or bool(set(version.get("loaders", [])) & set(loaders_for(loader)))
+
+
+def get_project(project_id: str) -> dict:
+    return net.get_json(f"{API}/project/{project_id}")
 
 
 def versions_by_hash(hashes: list[str]) -> dict:
