@@ -3,6 +3,7 @@
 import json
 import threading
 import uuid
+from contextlib import contextmanager
 
 from . import paths
 
@@ -27,6 +28,10 @@ def _defaults() -> dict:
         "home": [],
         # Copy your saved Minecraft settings and configs into new instances
         "apply_defaults_to_new": True,
+        # Which launcher runs the game: "prism" or "modrinth"
+        "backend": "prism",
+        # Modrinth instances to delete once the Modrinth App is closed
+        "modrinth_cleanup": [],
     }
 
 
@@ -49,13 +54,43 @@ def save(settings: dict) -> None:
 
 
 def set_value(key: str, value) -> None:
-    """Change a simple on/off setting."""
-    if key not in ("apply_defaults_to_new",):
+    """Change a simple setting."""
+    if key not in ("apply_defaults_to_new", "backend", "modrinth_cleanup"):
         raise ValueError(f"Unknown setting {key!r}")
     with _lock:
         settings = load()
         settings[key] = value
         save(settings)
+    if key == "backend":
+        _backend_cache[0] = value
+
+
+# ---------- which launcher is in use ----------
+# Asked constantly (every instance lookup), so it's remembered in memory.
+
+_backend_cache = [None]
+_override = threading.local()
+
+
+def backend() -> str:
+    forced = getattr(_override, "backend", None)
+    if forced:
+        return forced
+    if _backend_cache[0] is None:
+        _backend_cache[0] = load().get("backend", "prism")
+    return _backend_cache[0]
+
+
+@contextmanager
+def using_backend(name: str):
+    """Temporarily act on one launcher's instances (for copying between them).
+    Only affects the current thread, so the rest of the app is unchanged."""
+    previous = getattr(_override, "backend", None)
+    _override.backend = name
+    try:
+        yield
+    finally:
+        _override.backend = previous
 
 
 def set_theme(theme: dict) -> dict:
@@ -107,6 +142,17 @@ def move_home_item(item_id: str, direction: int) -> None:
         if 0 <= target < len(items):
             items[index], items[target] = items[target], items[index]
             save(settings)
+
+
+def rename_instance(old_id: str, new_id: str) -> None:
+    """An instance got a new id (the Modrinth App rebuilds instances on a
+    version change). Keep home items pointing at it."""
+    with _lock:
+        settings = load()
+        for item in settings["home"]:
+            if item.get("instance") == old_id:
+                item["instance"] = new_id
+        save(settings)
 
 
 def forget_instance(instance_id: str) -> None:

@@ -38,6 +38,10 @@
   <div id="toasts"></div>
   <div id="modal-root"></div>
 
+  <!-- Modrinth descriptions are Markdown: marked turns it into HTML and
+       DOMPurify removes anything unsafe before it's shown. -->
+  <script src="vendor/marked.min.js"></script>
+  <script src="vendor/purify.min.js"></script>
   <script src="app.js"></script>
 </body>
 </html>

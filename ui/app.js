@@ -42,6 +42,9 @@ const ICONS = {
   check: svg(`<path d="M20 6 9 17l-5-5"/>`),
   pencil: svg(`<path d="M17 3a2.85 2.83 0 1 1 4 4L7.5 20.5 2 22l1.5-5.5Z"/>`),
   layers: svg(`<path d="m12.83 2.18a2 2 0 0 0-1.66 0L2.6 6.08a1 1 0 0 0 0 1.83l8.58 3.91a2 2 0 0 0 1.66 0l8.58-3.9a1 1 0 0 0 0-1.83Z"/><path d="m22 17.65-9.17 4.16a2 2 0 0 1-1.66 0L2 17.65M22 12.65l-9.17 4.16a2 2 0 0 1-1.66 0L2 12.65"/>`),
+  swap: svg(`<path d="M8 3 4 7l4 4M4 7h16M16 21l4-4-4-4M20 17H4"/>`),
+  heart: svg(`<path d="M19 14c1.49-1.46 3-3.21 3-5.5A5.5 5.5 0 0 0 16.5 3c-1.76 0-3 .5-4.5 2-1.5-1.5-2.74-2-4.5-2A5.5 5.5 0 0 0 2 8.5c0 2.3 1.5 4.05 3 5.5l7 7Z"/>`),
+  link: svg(`<path d="M15 3h6v6M10 14 21 3M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/>`),
   refresh: svg(`<path d="M21 12a9 9 0 0 0-9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/><path d="M3 12a9 9 0 0 0 9 9 9.75 9.75 0 0 0 6.74-2.74L21 16"/><path d="M16 16h5v5"/>`),
   file: svg(`<path d="M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z"/><path d="M14 2v4a2 2 0 0 0 2 2h4"/>`),
 };
@@ -152,7 +155,7 @@ let renderCount = 0;
 async function renderMain() {
   const ticket = ++renderCount;
   const main = $("#main");
-  const pages = { home: homePage, instance: instancePage, browse: browsePage, settings: settingsPage };
+  const pages = { home: homePage, instance: instancePage, browse: browsePage, settings: settingsPage, project: projectPage };
   const html = await pages[state.view.name]().catch(error =>
     `<div class="page"><h1 class="page-title">Something went wrong</h1><p class="page-sub">${esc(error.message)}</p></div>`);
   if (ticket !== renderCount) return;
@@ -182,7 +185,8 @@ function renderTabs() {
     tabs.innerHTML = `<div class="tab-empty">No instances yet. Press + on the right to make one.</div>`;
     return;
   }
-  const openId = ["instance", "browse"].includes(state.view.name) ? state.view.id : null;
+  const openId = ["instance", "browse"].includes(state.view.name) ? state.view.id
+    : state.view.name === "project" ? state.view.instance : null;
   tabs.innerHTML = state.instances.map(inst => `
     <div class="tab instance-tab ${inst.id === openId ? "active" : ""}">
       <button class="tab-play" data-action="play" data-id="${esc(inst.id)}" title="Play ${esc(inst.name)}">
@@ -289,7 +293,7 @@ async function instancePage() {
         <div class="big-icon">${instanceIcon(inst)}</div>
         <div class="grow">
           <h1>${esc(inst.name)}</h1>
-          <div class="meta">Minecraft ${esc(inst.mc_version)} · ${esc(loader)}${pack} · ${timeAgo(inst.last_played)}</div>
+          <div class="meta">Minecraft ${esc(inst.mc_version)} · ${esc(loader)}${pack} · ${inst.installing ? "Installing in the Modrinth App…" : timeAgo(inst.last_played)}</div>
         </div>
         <div class="inst-actions">
           <button class="btn btn-primary" data-action="play" data-id="${esc(id)}">${ICONS.play} Play</button>
@@ -329,10 +333,15 @@ function contentRow(instanceId, type, item) {
     <div class="mod-row ${item.enabled ? "" : "off"}" data-row-file="${esc(item.file)}">
       ${modIcon(item.icon_url, item.title)}
       <div class="mod-text">
-        <div class="mod-title">${esc(item.title)}</div>
+        ${item.project_id
+          ? `<div class="mod-title link-title" data-action="open-project" data-project="${esc(item.project_id)}" data-instance="${esc(instanceId)}">${esc(item.title)}</div>`
+          : `<div class="mod-title">${esc(item.title)}</div>`}
         <div class="mod-sub">${esc(sub)}</div>
       </div>
       <span class="update-slot"></span>
+      ${item.project_id
+        ? `<button class="icon-btn" data-action="switch-version" data-project="${esc(item.project_id)}" data-instance="${esc(instanceId)}" title="Switch version">${ICONS.swap}</button>`
+        : `<span class="icon-btn" title="Not from Modrinth, so there are no other versions to pick"></span>`}
       <button class="switch ${item.enabled ? "on" : ""}" data-action="toggle-content" ${data}
               data-enabled="${item.enabled}" title="${item.enabled ? "Disable" : "Enable"}"></button>
       <button class="icon-btn danger" data-action="delete-content" ${data}
@@ -476,7 +485,7 @@ function refreshInstallButtons(projectIds) {
 
 function resultRow(instanceId, type, hit) {
   return `
-    <div class="result">
+    <div class="result" data-action="open-project" data-project="${esc(hit.project_id)}" data-instance="${esc(instanceId)}">
       ${modIcon(hit.icon_url, hit.title)}
       <div class="mod-text">
         <div class="mod-title">${esc(hit.title)}</div>
@@ -509,9 +518,282 @@ async function installFromBrowse(el) {
   }
   installing.add(project);
   refreshInstallButtons([project]);
+  if (state.view.name === "project") renderMain();
   const apiName = type === "modpack" ? "install_modpack" : "install_content";
   const args = type === "modpack" ? [id, project, title] : [id, type, project, title];
   startTask(apiName, args, { kind: type === "modpack" ? "modpack" : "install", projectId: project, instanceId: id });
+}
+
+// ---------- Modrinth project page ----------
+// Laid out like a project page on modrinth.com: a header, tabs for the
+// description, gallery, changelog and versions, and a sidebar of details.
+
+// The page's data, kept while flicking between its tabs.
+const project = { key: null, data: null, versions: null, showAll: false, changelogs: {} };
+
+function openProject(projectId, instanceId, tab = "description") {
+  // Remember where we came from, so Back returns there.
+  const back = state.view.name === "project" ? state.view.back : { ...state.view };
+  go({ name: "project", id: projectId, instance: instanceId, tab, back });
+}
+
+function forgetProject() {
+  project.key = null;
+}
+
+async function loadProject() {
+  const key = `${state.view.instance}/${state.view.id}`;
+  if (project.key !== key) {
+    project.data = await api("project_page", state.view.id, state.view.instance);
+    project.key = key;
+    project.versions = null;
+    project.changelogs = {};
+  }
+  return project.data;
+}
+
+async function loadVersions() {
+  if (!project.versions) project.versions = await api("project_versions", project.data.project.id, state.view.instance);
+  return project.versions;
+}
+
+// Modrinth descriptions are Markdown with some HTML. Turn it into HTML and
+// strip anything that could run code or restyle the app.
+function renderMarkdown(text) {
+  const html = marked.parse(text || "", { gfm: true, breaks: false });
+  return DOMPurify.sanitize(html, { FORBID_TAGS: ["style", "form", "input", "button", "iframe", "script"],
+                                    FORBID_ATTR: ["style", "class", "id"] });
+}
+
+const shortDay = iso => iso ? new Date(iso).toLocaleDateString(undefined, { year: "numeric", month: "short", day: "numeric" }) : "";
+const capitalise = word => word ? word[0].toUpperCase() + word.slice(1) : "";
+const LOADER_LABELS = { neoforge: "NeoForge", modloader: "ModLoader", liteloader: "LiteLoader" };
+const loaderLabel = l => LOADER_LABELS[l] || capitalise(l);
+
+// "1.20.1, 1.20.2, ... 1.21.4" -> "1.20.1–1.21.4", like Modrinth does.
+function versionRange(list) {
+  const releases = list.filter(v => /^\d+(\.\d+)*$/.test(v));
+  const shown = releases.length ? releases : list;
+  if (shown.length <= 3) return shown.join(", ");
+  return `${shown[0]}–${shown[shown.length - 1]}`;
+}
+
+function environmentText(p) {
+  const client = p.client_side !== "unsupported", server = p.server_side !== "unsupported";
+  if (client && server) return p.client_side === "required" && p.server_side === "required" ? "Client and server" : "Client or server";
+  return client ? "Client-side" : server ? "Server-side" : "Unknown";
+}
+
+async function projectPage() {
+  const { project: p, installed, supported } = await loadProject();
+  const inst = findInstance(state.view.instance);
+  const type = p.project_type;
+  const tabs = [["description", "Description"]];
+  if (p.gallery?.length) tabs.push(["gallery", `Gallery <span class="tab-count">${p.gallery.length}</span>`]);
+  tabs.push(["changelog", "Changelog"], ["versions", "Versions"]);
+  const tab = tabs.some(([k]) => k === state.view.tab) ? state.view.tab : "description";
+  state.view.tab = tab;
+
+  let action;
+  if (!supported) {
+    action = `<div class="fine">TuffLauncher can't install ${esc(type)}s yet.</div>`;
+  } else if (installed) {
+    action = `
+      <div class="installed-pill">${ICONS.check} Installed <span>${esc(installed.version_number || "")}</span></div>
+      <button class="btn" data-action="project-tab" data-tab="versions">${ICONS.swap} Change version</button>`;
+  } else if (installing.has(p.id)) {
+    action = `<button class="btn" disabled>Installing…</button>`;
+  } else {
+    action = `<button class="btn btn-primary pp-install" data-action="install-content" data-id="${esc(state.view.instance)}"
+      data-type="${esc(type)}" data-project="${esc(p.id)}" data-title="${esc(p.title)}">${ICONS.download} Install</button>`;
+  }
+
+  return `
+    <div class="page project-page">
+      <button class="btn btn-small pp-back" data-action="project-back">${ICONS.back} Back</button>
+      <div class="pp-header">
+        <div class="pp-icon">${modIcon(p.icon_url, p.title)}</div>
+        <div class="pp-headtext">
+          <h1>${esc(p.title)}</h1>
+          <p>${esc(p.description)}</p>
+          <div class="pp-stats">
+            <span>${ICONS.download} ${shortNumber(p.downloads)}</span>
+            <span>${ICONS.heart} ${shortNumber(p.followers)}</span>
+            ${[...p.categories].slice(0, 5).map(c => `<span class="chip-sm">${esc(capitalise(c))}</span>`).join("")}
+          </div>
+        </div>
+        <div class="pp-actions">
+          ${action}
+          ${inst ? `<div class="fine">For ${esc(inst.name)}</div>` : ""}
+        </div>
+      </div>
+
+      <div class="pp-body">
+        <div class="pp-main">
+          <div class="pill-tabs" style="margin-bottom:16px">
+            ${tabs.map(([k, label]) => `<button class="${k === tab ? "on" : ""}" data-action="project-tab" data-tab="${k}">${label}</button>`).join("")}
+          </div>
+          <div id="pp-tab">${tab === "description" ? `<div class="markdown">${renderMarkdown(p.body)}</div>`
+            : tab === "gallery" ? galleryHtml(p) : `<div class="spinner"></div>`}</div>
+        </div>
+        <aside class="pp-side">${projectSidebar(project.data)}</aside>
+      </div>
+    </div>`;
+}
+
+function galleryHtml(p) {
+  const images = [...p.gallery].sort((a, b) => (b.featured - a.featured) || (a.ordering - b.ordering));
+  return `<div class="gallery">${images.map((g, n) => `
+    <button class="gallery-item" data-action="open-image" data-index="${n}">
+      <img src="${esc(g.url)}" alt="" loading="lazy">
+      ${g.title ? `<div class="gi-title">${esc(g.title)}</div>` : ""}
+      ${g.description ? `<div class="gi-desc">${esc(g.description)}</div>` : ""}
+    </button>`).join("")}</div>`;
+}
+
+function projectSidebar({ project: p, members, organization }) {
+  const releases = p.game_versions.filter(v => /^\d+(\.\d+)*$/.test(v));
+  const recent = (releases.length ? releases : p.game_versions).slice(-8).reverse();
+  const extra = p.game_versions.length - recent.length;
+  const links = [
+    ["Report issues", p.issues_url], ["View source", p.source_url], ["Visit wiki", p.wiki_url], ["Join Discord", p.discord_url],
+    ...(p.donation_urls || []).map(d => [`Donate on ${d.platform}`, d.url]),
+  ].filter(([, url]) => url);
+  const license = p.license ? (p.license.name || p.license.id.replace("LicenseRef-", "").replaceAll("-", " ")) : "Unknown";
+  return `
+    <div class="pp-card">
+      <h3>Compatibility</h3>
+      <div class="pp-label">Minecraft: Java Edition</div>
+      <div class="chips-sm">${recent.map(v => `<span class="chip-sm">${esc(v)}</span>`).join("")}
+        ${extra > 0 ? `<span class="chip-sm muted" title="${esc(versionRange(p.game_versions))}">+${extra} more</span>` : ""}</div>
+      ${p.loaders.length ? `<div class="pp-label">Platforms</div>
+        <div class="chips-sm">${p.loaders.map(l => `<span class="chip-sm accent">${esc(loaderLabel(l))}</span>`).join("")}</div>` : ""}
+      ${p.project_type === "mod" || p.project_type === "modpack" ? `<div class="pp-label">Supported environments</div>
+        <div class="chips-sm"><span class="chip-sm">${esc(environmentText(p))}</span></div>` : ""}
+    </div>
+    ${links.length ? `<div class="pp-card"><h3>Links</h3>
+      ${links.map(([label, url]) => `<a class="pp-link" href="${esc(url)}">${ICONS.link} ${esc(label)}</a>`).join("")}</div>` : ""}
+    <div class="pp-card">
+      <h3>Creators</h3>
+      ${organization ? `<div class="creator">${modIcon(organization.icon_url, organization.name)}<div><b>${esc(organization.name)}</b><span>Organization</span></div></div>` : ""}
+      ${members.map(m => `<div class="creator">${modIcon(m.avatar_url, m.username)}<div><b>${esc(m.username)}</b><span>${esc(m.role || "")}</span></div></div>`).join("")}
+    </div>
+    <div class="pp-card">
+      <h3>Details</h3>
+      <div class="detail-row"><span>Licensed</span><b>${p.license?.url ? `<a href="${esc(p.license.url)}">${esc(license)}</a>` : esc(license)}</b></div>
+      <div class="detail-row"><span>Published</span><b>${shortDay(p.published)}</b></div>
+      <div class="detail-row"><span>Updated</span><b>${shortDay(p.updated)}</b></div>
+      <div class="detail-row"><a href="https://modrinth.com/${esc(p.project_type)}/${esc(p.slug)}">${ICONS.link} View on modrinth.com</a></div>
+    </div>`;
+}
+
+afterRender.project = async () => {
+  const tab = state.view.tab;
+  if (tab !== "versions" && tab !== "changelog") return;
+  const key = project.key;
+  const box = $("#pp-tab");
+  try {
+    const versions = await loadVersions();
+    if (project.key !== key || state.view.tab !== tab) return;
+    box.innerHTML = tab === "versions" ? versionsHtml(versions) : `<div class="spinner"></div>`;
+    fillIcons(box);
+    if (tab === "changelog") await drawChangelog(versions, box);
+  } catch (error) {
+    box.innerHTML = `<div class="empty"><p>${esc(error.message)}</p></div>`;
+  }
+};
+
+const CHANNEL = { release: "R", beta: "B", alpha: "A" };
+
+function visibleVersions(versions) {
+  return project.showAll ? versions : versions.filter(v => v.fits);
+}
+
+function versionsHtml(versions) {
+  const inst = findInstance(state.view.instance);
+  const { installed, project: p } = project.data;
+  const shown = visibleVersions(versions);
+  const label = p.project_type === "modpack" ? "" : inst ? `${inst.loader === "vanilla" || p.project_type !== "mod" ? "" : inst.loader_name + " "}${inst.mc_version}` : "";
+  return `
+    ${p.project_type !== "modpack" ? `<label class="check" style="margin-bottom:12px">
+      <input type="checkbox" data-action="toggle-all-versions" ${project.showAll ? "" : "checked"}>
+      Only show versions for ${esc(label)} (${versions.filter(v => v.fits).length} of ${versions.length})</label>` : ""}
+    <div class="ver-list">
+      ${shown.length ? shown.map(v => versionRow(v, installed, p)).join("") : `<div class="empty"><p>No versions for ${esc(label)}. Untick the box to see them all.</p></div>`}
+    </div>`;
+}
+
+function versionRow(v, installed, p) {
+  const current = installed && installed.version_id === v.id;
+  let button;
+  if (current) button = `<button class="btn btn-small" disabled>${ICONS.check} Installed</button>`;
+  else button = `<button class="btn btn-small ${installed ? "" : "btn-primary"}" data-action="install-version" data-version="${esc(v.id)}"
+      data-number="${esc(v.version_number)}" data-fits="${v.fits}">${installed ? `${ICONS.swap} Switch` : `${ICONS.download} Install`}</button>`;
+  return `
+    <div class="ver-row ${current ? "current" : ""}" data-action="toggle-changelog" data-version="${esc(v.id)}">
+      <span class="chan chan-${esc(v.version_type)}" title="${esc(capitalise(v.version_type))}">${CHANNEL[v.version_type] || "?"}</span>
+      <div class="ver-name"><b>${esc(v.name || v.version_number)}</b><span>${esc(v.version_number)}</span></div>
+      <div class="ver-meta"><span>${esc(versionRange(v.game_versions))}</span><span>${v.loaders.map(loaderLabel).map(esc).join(", ")}</span></div>
+      <div class="ver-meta right"><span>${shortDay(v.date_published)}</span><span>${shortNumber(v.downloads)} downloads</span></div>
+      ${button}
+    </div>
+    <div class="ver-changelog" data-changelog="${esc(v.id)}" hidden></div>`;
+}
+
+async function getChangelogs(ids) {
+  const missing = ids.filter(id => !(id in project.changelogs));
+  if (missing.length) Object.assign(project.changelogs, await api("version_changelogs", missing));
+  return ids.map(id => project.changelogs[id] || "");
+}
+
+async function drawChangelog(versions, box) {
+  const recent = visibleVersions(versions).slice(0, 15);
+  const logs = await getChangelogs(recent.map(v => v.id));
+  box.innerHTML = recent.length ? recent.map((v, n) => `
+    <div class="changelog-entry">
+      <div class="cl-head"><span class="chan chan-${esc(v.version_type)}">${CHANNEL[v.version_type] || "?"}</span>
+        <b>${esc(v.version_number)}</b><span class="fine">${shortDay(v.date_published)}</span></div>
+      <div class="markdown">${logs[n] ? renderMarkdown(logs[n]) : `<p class="fine">No changelog.</p>`}</div>
+    </div>`).join("") : `<div class="empty"><p>No versions to show.</p></div>`;
+}
+
+async function toggleChangelog(el) {
+  const box = document.querySelector(`[data-changelog="${CSS.escape(el.dataset.version)}"]`);
+  if (!box) return;
+  box.hidden = !box.hidden;
+  if (!box.hidden && !box.innerHTML) {
+    box.innerHTML = `<div class="spinner"></div>`;
+    const [log] = await getChangelogs([el.dataset.version]).catch(() => [""]);
+    box.innerHTML = log ? `<div class="markdown">${renderMarkdown(log)}</div>` : `<p class="fine">No changelog for this version.</p>`;
+  }
+}
+
+async function installVersion(el) {
+  const { project: p, installed } = project.data;
+  const inst = findInstance(state.view.instance);
+  const number = el.dataset.number;
+  if (p.project_type === "modpack") {
+    const sure = await confirmBox(`Install ${p.title} ${number}?`,
+      `${inst?.name || "This instance"} switches to this pack version and its Minecraft version. Your worlds and settings are kept.`, "Install");
+    if (!sure) return;
+  } else if (el.dataset.fits !== "true") {
+    const sure = await confirmBox(`${number} isn't made for this instance`,
+      `Modrinth doesn't list this version for ${inst ? `${inst.loader_name} ${inst.mc_version}` : "this instance"}. It may crash the game. Install it anyway?`, "Install anyway");
+    if (!sure) return;
+  }
+  el.outerHTML = `<button class="btn btn-small" disabled>${installed ? "Switching…" : "Installing…"}</button>`;
+  startTask("install_version", [state.view.instance, p.id, el.dataset.version, p.title],
+            { kind: "pick-version", instanceId: state.view.instance, projectId: p.id });
+}
+
+function openImage(index) {
+  const images = [...project.data.project.gallery].sort((a, b) => (b.featured - a.featured) || (a.ordering - b.ordering));
+  const g = images[index];
+  openModal(`
+    <img class="lightbox-img" src="${esc(g.raw_url || g.url)}" alt="">
+    ${g.title ? `<h2 style="margin:14px 0 4px">${esc(g.title)}</h2>` : ""}
+    ${g.description ? `<p class="fine">${esc(g.description)}</p>` : ""}
+    <div class="modal-actions"><button class="btn" data-action="close-modal">Close</button></div>`, true);
 }
 
 // ---------- settings page ----------
@@ -520,7 +802,8 @@ const SETTINGS_SECTIONS = [
   ["theme", "Theme"],
   ["home", "Home screen"],
   ["defaults", "Default instance settings"],
-  ["account", "Account & Prism"],
+  ["launcher", "Backend launcher"],
+  ["account", "Account"],
   ["about", "About"],
 ];
 
@@ -778,23 +1061,64 @@ async function saveDefaults() {
 
 // --- Account & Prism ---
 
+const BACKEND_NAMES = { prism: "Prism Launcher", modrinth: "the Modrinth App" };
+
 settingsSections.account = async () => {
   const s = await api("get_state");
+  const onModrinth = s.backend === "modrinth";
+  const name = onModrinth ? "Modrinth App" : "Prism";
   return `
-    <h1 class="page-title">Account & Prism</h1>
-    <p class="page-sub">Signing in happens in Prism Launcher's own window, so TuffLauncher never sees your password.</p>
+    <h1 class="page-title">Account</h1>
+    <p class="page-sub">Signing in happens in ${BACKEND_NAMES[s.backend]}'s own window, so TuffLauncher never sees your password.</p>
     <div class="panel">
       <p class="fine" style="margin-top:0">
         ${state.account ? `Signed in as <strong>${esc(state.account.name)}</strong>.` : "Not signed in."}
-        Prism ${esc(s.prism.version)} is ${s.prism.installed ? "installed" : "not downloaded yet (it downloads the first time you play)"}.
       </p>
       <div class="row">
-        <button class="btn" data-action="sign-in">${state.account ? "Manage accounts in Prism" : "Sign in with Microsoft"}</button>
-        <button class="btn" data-action="reinstall-prism">${s.prism.installed ? "Reinstall Prism" : "Download Prism now"}</button>
+        <button class="btn" data-action="sign-in">${state.account ? `Manage accounts in ${name}` : "Sign in with Microsoft"}</button>
+        ${onModrinth ? "" : `<button class="btn" data-action="reinstall-prism">${s.prism.installed ? "Reinstall Prism" : "Download Prism now"}</button>`}
         <button class="btn" data-action="open-data-folder">${ICONS.folder} Open data folder</button>
       </div>
     </div>`;
 };
+
+// --- Backend launcher: Prism or the Modrinth App ---
+
+settingsSections.launcher = async () => {
+  const s = await api("get_state");
+  state.backend = s.backend;
+  const card = (key, title, version, installed, body) => `
+    <div class="backend-card ${s.backend === key ? "on" : ""}">
+      <div class="row" style="justify-content:space-between">
+        <div><div class="mod-title">${title}</div><div class="mod-sub">Version ${esc(version)} · ${installed ? "downloaded" : "not downloaded yet"}</div></div>
+        ${s.backend === key ? `<span class="installed-pill">${ICONS.check} In use</span>`
+          : `<button class="btn btn-primary" data-action="switch-backend" data-backend="${key}">Switch</button>`}
+      </div>
+      <p class="fine">${body}</p>
+    </div>`;
+  return `
+    <h1 class="page-title">Backend launcher</h1>
+    <p class="page-sub">The launcher TuffLauncher uses behind the scenes to sign in, install Minecraft and start the game.</p>
+    ${card("prism", "Prism Launcher", s.prism.version, s.prism.installed,
+      "Recommended. Runs quietly in the background and needs nothing from you after signing in.")}
+    ${card("modrinth", "Modrinth App", s.modrinth.version, s.modrinth.installed,
+      `TuffLauncher runs its own copy, pinned to version ${esc(s.modrinth.version)}, separate from any Modrinth App you have.
+       When TuffLauncher creates an instance (or moves one to another Minecraft version), the Modrinth App asks you to
+       confirm it once, in its own window. Its window also opens when you play.`)}
+    ${s.modrinth.other_running ? `<div class="warn-box">${ICONS.x} Your own Modrinth App is open. Quit it before using the Modrinth backend: only one copy can run at a time.</div>` : ""}
+    <p class="fine">Switching copies all your instances (mods, worlds, configs, settings and pictures) to the other launcher. Switching back later updates those copies instead of making new ones.</p>`;
+};
+
+async function switchBackend(target) {
+  const toModrinth = target === "modrinth";
+  const sure = await confirmBox(`Switch to ${BACKEND_NAMES[target]}?`,
+    toModrinth
+      ? "All your instances are copied to TuffLauncher's Modrinth App. Its window will ask you to confirm each instance once (click Install), so keep an eye on it. Quit your own Modrinth App first if it's open."
+      : "All your instances are copied back to Prism Launcher. Nothing is asked of you.",
+    "Switch");
+  if (!sure) return;
+  startTask("switch_backend", [target], { kind: "switch" });
+}
 
 // --- About ---
 
@@ -804,7 +1128,9 @@ settingsSections.about = async () => `
   <div class="panel">
     <p class="fine" style="margin:0">
       TuffLauncher uses <strong>Prism Launcher</strong> (GPL-3.0, prismlauncher.org) to sign in and start the game.
-      Prism is downloaded from its official GitHub releases. Mods, packs and shaders come from Modrinth.<br><br>
+      Prism is downloaded from its official GitHub releases. You can use the <strong>Modrinth App</strong> instead
+      (downloaded from Modrinth). Mods, packs and shaders come from Modrinth. Descriptions are shown with
+      marked (MIT) and DOMPurify (Apache-2.0).<br><br>
       TuffLauncher is not affiliated with Prism Launcher, Modrinth, Mojang or Microsoft.
     </p>
   </div>`;
@@ -1019,8 +1345,13 @@ async function openCreateInstance() {
         use_defaults: useDefaults(),
         presets: form.loader === "vanilla" ? [] : [...form.presets],
       });
-      if (task) trackTask(task, { kind: "install", instanceId: instance.id });
       closeModal();
+      if (!instance) {
+        // The Modrinth App is creating it; the task finishes once you confirm there.
+        trackTask(task, { kind: "create" });
+        return;
+      }
+      if (task) trackTask(task, { kind: "install", instanceId: instance.id });
       await refreshInstances();
       go({ name: "instance", id: instance.id });
     } catch (e) {
@@ -1046,7 +1377,7 @@ async function openInstanceSettings(id) {
     </div>
     <label class="check" style="margin-bottom:10px"><input type="checkbox" id="is-mem" ${s.override_memory ? "checked" : ""}> Custom memory</label>
     <div class="row">
-      <div class="field"><label>Minimum (MB)</label><input class="input" type="number" id="is-min" value="${s.min_memory}" step="256" min="256"></div>
+      <div class="field" ${s.only_max_memory ? 'style="display:none"' : ""}><label>Minimum (MB)</label><input class="input" type="number" id="is-min" value="${s.min_memory}" step="256" min="256"></div>
       <div class="field"><label>Maximum (MB)</label><input class="input" type="number" id="is-max" value="${s.max_memory}" step="256" min="512"></div>
     </div>
     <div class="field"><label>Java arguments</label><input class="input" id="is-jvm" value="${esc(s.jvm_args)}" placeholder="Leave empty to use Prism's defaults"></div>
@@ -1641,6 +1972,39 @@ function onTask(task) {
   const viewing = id => ["instance", "browse"].includes(state.view.name) && state.view.id === id;
 
   if (finished && kind?.instanceId) forgetUpdates(kind.instanceId);
+  // On the Modrinth App some changes rebuild an instance under a new id: follow it.
+  const newId = task.state === "done" && task.result?.instance;
+  if (newId && kind?.instanceId && newId !== kind.instanceId) {
+    refreshInstances().then(() => {
+      if (["instance", "browse"].includes(state.view.name) && state.view.id === kind.instanceId) go({ ...state.view, id: newId });
+      if (state.view.name === "project" && state.view.instance === kind.instanceId) go({ ...state.view, instance: newId });
+    });
+  }
+  if (task.state === "done" && kind?.kind === "create") {
+    task.message = "Created";
+    refreshInstances().then(() => go({ name: "instance", id: task.result.instance }));
+  }
+  if (finished && kind?.kind === "switch") {
+    if (task.state === "done") task.message = `Now using ${BACKEND_NAMES[task.result.backend]}. Copied ${plural(task.result.copied.length, "instance")}`;
+    api("get_state").then(s => {
+      state.backend = s.backend;
+      state.instances = s.instances;
+      state.account = s.account;
+      render();
+    });
+  }
+  if (finished && kind?.projectId) forgetProject();
+  if (finished && kind?.kind === "pick-version") {
+    if (task.state === "done") {
+      const { title, version, switched, added } = task.result;
+      task.message = switched ? `Switched ${title} to ${version}` : `Installed ${title || ""} ${version}`.trim();
+      if (added.length) task.message += `. Also added ${added.join(", ")}`;
+    }
+  }
+  if (finished && state.view.name === "project" && kind?.projectId && state.view.instance === kind.instanceId) {
+    installing.delete(kind.projectId);
+    renderMain();
+  }
   if (finished && kind?.kind === "update") updatingInstances.delete(kind.instanceId);
   if (finished && (kind?.kind === "update" || kind?.kind === "version")) {
     if (task.state === "done") task.message = updateSummary(task.result);
@@ -1725,6 +2089,16 @@ const actions = {
   "sign-in": () => startTask("sign_in", [], { kind: "sign-in" }),
   "reinstall-prism": () => startTask("reinstall_prism", [], { kind: "prism" }),
 
+  "open-project": el => openProject(el.dataset.project, el.dataset.instance || state.view.id),
+  "switch-version": el => openProject(el.dataset.project, el.dataset.instance, "versions"),
+  "project-back": () => go(state.view.back || { name: "home" }),
+  "project-tab": el => go({ ...state.view, tab: el.dataset.tab }),
+  "toggle-all-versions": () => { project.showAll = !project.showAll; renderMain(); },
+  "toggle-changelog": el => toggleChangelog(el),
+  "install-version": el => installVersion(el),
+  "open-image": el => openImage(Number(el.dataset.index)),
+  "close-modal": () => closeModal(),
+  "switch-backend": el => switchBackend(el.dataset.backend),
   "update-all": el => {
     const id = el.dataset.id;
     updatingInstances.add(id);
@@ -1791,6 +2165,15 @@ const actions = {
 };
 
 document.addEventListener("click", event => {
+  // Links (in mod descriptions and the sidebar) would replace the whole app
+  // if followed here, so open web links in the normal browser instead.
+  const link = event.target.closest("a[href]");
+  if (link) {
+    event.preventDefault();
+    const href = link.getAttribute("href");
+    if (/^https?:\/\//i.test(href)) api("open_url", href).catch(showError);
+    return;
+  }
   const el = event.target.closest("[data-action]");
   if (el && !el.disabled && actions[el.dataset.action]) actions[el.dataset.action](el);
 });
@@ -1807,6 +2190,7 @@ async function start() {
   state.instances = initial.instances;
   state.settings = initial.settings;
   state.account = initial.account;
+  state.backend = initial.backend;
   applyTheme(state.settings.theme);
   render();
   setInterval(pollAccount, 4000);

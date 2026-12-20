@@ -94,6 +94,27 @@ def newest_for_files(hashes: list[str], mc_version: str, loader: str | None) -> 
     return net.post_json(f"{API}/version_files/update", body)
 
 
+def all_versions(project_id: str) -> list[dict]:
+    """Every version of a project, newest first, without changelogs (they
+    can make the list megabytes long for big projects)."""
+    return net.get_json(f"{API}/project/{project_id}/version", {"include_changelog": "false"})
+
+
+def get_versions(version_ids: list[str]) -> list[dict]:
+    if not version_ids:
+        return []
+    return net.get_json(f"{API}/versions", {"ids": json.dumps(version_ids)})
+
+
+def get_members(project_id: str) -> list[dict]:
+    return net.get_json(f"{API}/project/{project_id}/members")
+
+
+def get_organization(organization_id: str) -> dict:
+    # Organizations only exist in the newer (v3) API.
+    return net.get_json(f"https://api.modrinth.com/v3/organization/{organization_id}")
+
+
 def get_projects(project_ids: list[str]) -> list[dict]:
     if not project_ids:
         return []

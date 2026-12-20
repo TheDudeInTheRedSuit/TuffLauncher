@@ -39,6 +39,9 @@ GitHub builds `TuffLauncher-macOS.zip`, `TuffLauncher-Windows.exe` and
 | `backend/modrinth.py` | Modrinth API client |
 | `backend/content.py` | Mods, resource packs and shaders: list, toggle, delete, install (with dependencies) |
 | `backend/updates.py` | Updates installed content, and moves instances to a new Minecraft version |
+| `backend/modrinth_app.py` | The Modrinth App as backend: download, its database (pinned to 0.25.0), creating and launching |
+| `backend/modrinth_instances.py` | Instance operations when the Modrinth App is the backend |
+| `backend/migrate.py` | Copies instances between Prism and the Modrinth App when you switch |
 | `backend/modpack.py` | Installs Modrinth modpacks (`.mrpack`) into new or existing instances |
 | `backend/defaults.py` | Your default Minecraft settings (`options.txt`) and config folder |
 | `backend/presets.py` | Mod presets: named sets of mods to start instances from |
@@ -47,8 +50,10 @@ GitHub builds `TuffLauncher-macOS.zip`, `TuffLauncher-Windows.exe` and
 | `backend/settings.py` | Colours and the home screen list |
 | `backend/cfgfile.py` | Reads/writes Prism's `.cfg` files |
 | `ui/` | The page: `index.html`, `style.css`, `app.js` |
+| `ui/vendor/` | [marked](https://github.com/markedjs/marked) (MIT) and [DOMPurify](https://github.com/cure53/DOMPurify) (Apache-2.0) for showing Modrinth descriptions safely |
 
 ## Credits
 
-Uses Prism Launcher (GPL-3.0), downloaded from its official GitHub releases, and Modrinth.
+Uses Prism Launcher (GPL-3.0), downloaded from its official GitHub releases, or optionally the Modrinth App
+(downloaded from Modrinth), plus the Modrinth API. Bundles marked (MIT) and DOMPurify (Apache-2.0).
 TuffLauncher is not affiliated with Prism Launcher, Modrinth, Mojang or Microsoft.

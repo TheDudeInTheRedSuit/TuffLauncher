@@ -19,7 +19,7 @@ import time
 import uuid
 from pathlib import Path
 
-from . import cfgfile, net, paths, versions
+from . import cfgfile, net, paths, settings, versions
 
 # Written by modpack.py when a Modrinth modpack is installed into an instance.
 PACK_RECORD = "tufflauncher-pack.json"
@@ -29,9 +29,24 @@ class InstanceError(Exception):
     pass
 
 
+# ---------- Prism or the Modrinth App? ----------
+# Each public function below first checks which launcher is in use. The
+# Modrinth App versions live in modrinth_instances.py.
+
+def on_modrinth() -> bool:
+    return settings.backend() == "modrinth"
+
+
+def _modrinth():
+    from . import modrinth_instances  # imported late: it imports this module too
+    return modrinth_instances
+
+
 # ---------- folders ----------
 
 def instance_dir(instance_id: str) -> Path:
+    if on_modrinth():
+        return _modrinth().instance_dir(instance_id)
     folder = (paths.instances_dir() / instance_id).resolve()
     # Ids come from the page, so make sure one can't point outside instances/.
     if folder.parent != paths.instances_dir().resolve() or not folder.is_dir():
@@ -41,6 +56,8 @@ def instance_dir(instance_id: str) -> Path:
 
 def game_dir(instance_id: str) -> Path:
     """Prism uses .minecraft if it exists (older instances), else minecraft."""
+    if on_modrinth():
+        return _modrinth().game_dir(instance_id)
     root = instance_dir(instance_id)
     old_style = root / ".minecraft"
     return old_style if old_style.is_dir() else root / "minecraft"
@@ -120,12 +137,16 @@ def _summary(root: Path) -> dict:
 
 
 def list_instances() -> list[dict]:
+    if on_modrinth():
+        return _modrinth().list_instances()
     found = [_summary(p) for p in paths.instances_dir().iterdir()
              if p.is_dir() and (p / "instance.cfg").exists()]
     return sorted(found, key=lambda i: i["name"].lower())
 
 
 def get_instance(instance_id: str) -> dict:
+    if on_modrinth():
+        return _modrinth().get_instance(instance_id)
     root = instance_dir(instance_id)
     cfg = cfgfile.read(root / "instance.cfg")
     info = _summary(root)
@@ -159,16 +180,23 @@ def _pack_components(mc_version: str, loader: str, loader_version: str | None) -
     return components
 
 
-def write_components(instance_id: str, mc_version: str, loader: str, loader_version: str | None) -> None:
-    """(Re)write mmc-pack.json. Prism fills in anything else it needs,
-    like LWJGL, the next time it loads the instance."""
+def write_components(instance_id: str, mc_version: str, loader: str, loader_version: str | None,
+                     report=None) -> str:
+    """Set the Minecraft and loader versions. Returns the instance id, which
+    can change on the Modrinth App (see modrinth_instances.write_components).
+    For Prism: (re)write mmc-pack.json; Prism fills in anything else it
+    needs, like LWJGL, the next time it loads the instance."""
+    if on_modrinth():
+        return _modrinth().write_components(instance_id, mc_version, loader, loader_version, report)
     pack = {"formatVersion": 1, "components": _pack_components(mc_version, loader, loader_version)}
     (instance_dir(instance_id) / "mmc-pack.json").write_text(json.dumps(pack, indent=4))
+    return instance_id
 
 
 def create_instance(name: str, mc_version: str, loader: str = "vanilla",
                     loader_version: str | None = None, icon_path: str | None = None,
-                    icon_data: str | None = None) -> dict:
+                    icon_data: str | None = None, report=None) -> dict:
+    """report is only used by the Modrinth App, which takes a while."""
     name = name.strip()
     if not name:
         raise InstanceError("Give the instance a name")
@@ -180,6 +208,8 @@ def create_instance(name: str, mc_version: str, loader: str = "vanilla",
         loader_version = versions.default_loader_version(loader, mc_version)
         if not loader_version:
             raise InstanceError(f"{versions.LOADER_NAMES[loader]} isn't available for Minecraft {mc_version}")
+    if on_modrinth():
+        return _modrinth().create_instance(name, mc_version, loader, loader_version, icon_path, icon_data, report)
 
     instance_id = _make_id(name)
     root = paths.instances_dir() / instance_id
@@ -200,6 +230,8 @@ def create_instance(name: str, mc_version: str, loader: str = "vanilla",
 def update_settings(instance_id: str, name: str | None = None, min_memory: int | None = None,
                     max_memory: int | None = None, override_memory: bool | None = None,
                     jvm_args: str | None = None) -> dict:
+    if on_modrinth():
+        return _modrinth().update_settings(instance_id, name, min_memory, max_memory, override_memory, jvm_args)
     root = instance_dir(instance_id)
     changes = {}
     if name is not None:
@@ -222,6 +254,8 @@ def update_settings(instance_id: str, name: str | None = None, min_memory: int |
 def set_icon(instance_id: str, image_path: str) -> dict:
     """Copy the image into Prism's icons folder so Prism shows it too.
     A fresh key each time stops Prism showing an old cached picture."""
+    if on_modrinth():
+        return _modrinth().set_icon(instance_id, image_path)
     root = instance_dir(instance_id)
     source = Path(image_path)
     if not source.is_file():
@@ -261,6 +295,8 @@ def set_icon_from_data_url(instance_id: str, data_url: str) -> dict:
 
 
 def delete_instance(instance_id: str) -> None:
+    if on_modrinth():
+        return _modrinth().delete_instance(instance_id)
     root = instance_dir(instance_id)
     icon = _icon_file(cfgfile.read(root / "instance.cfg").get("iconKey", ""))
     shutil.rmtree(root)

@@ -7,12 +7,13 @@ In the page, every public method below is available as
 import functools
 import os
 import sys
+import webbrowser
 from pathlib import Path
 
 import webview
 
-from backend import (blocks, content, defaults, instances, modpack, modrinth, paths, presets, prism,
-                     settings, updates, versions)
+from backend import (blocks, content, defaults, instances, migrate, modpack, modrinth, modrinth_app, paths,
+                     presets, prism, settings, updates, versions)
 from backend.tasks import TaskRunner, friendly_error
 
 
@@ -42,16 +43,35 @@ class Api:
 
     @api_call
     def get_state(self):
+        migrate.cleanup()  # finish removing old Modrinth copies, if possible
         return {
             "instances": instances.list_instances(),
             "settings": settings.load(),
-            "account": prism.signed_in_account(),
+            "account": self._account(),
+            "backend": settings.backend(),
             "prism": {"installed": prism.is_installed(), "version": prism.PRISM_VERSION},
+            "modrinth": {"installed": modrinth_app.is_installed(), "version": modrinth_app.APP_VERSION,
+                         "other_running": modrinth_app.other_copy_running()},
         }
+
+    @staticmethod
+    def _account():
+        if settings.backend() == "modrinth":
+            try:
+                return modrinth_app.signed_in_account()
+            except Exception:
+                return None
+        return prism.signed_in_account()
 
     @api_call
     def get_account(self):
-        return prism.signed_in_account()
+        return self._account()
+
+    @api_call
+    def switch_backend(self, target):
+        """Move everything to the other launcher, in the background."""
+        name = {"prism": "Prism Launcher", "modrinth": "the Modrinth App"}.get(target, target)
+        return self._tasks.start(f"Switching to {name}", lambda report: migrate.switch(target, report))
 
     # ---------- instances ----------
 
@@ -67,7 +87,21 @@ class Api:
     def create_instance(self, data):
         """Create the instance, copy in your defaults, then (in the background)
         install any presets picked. Returns {instance, task}; task is None
-        when there was nothing to install."""
+        when there was nothing to install. On the Modrinth App the whole
+        thing runs in the background (it waits for you to confirm there),
+        so instance is None and the task's result has the new id."""
+        if settings.backend() == "modrinth":
+            def job(report):
+                inst = instances.create_instance(
+                    name=data.get("name", ""), mc_version=data.get("mc_version"),
+                    loader=data.get("loader", "vanilla"), loader_version=data.get("loader_version") or None,
+                    icon_path=data.get("icon_path") or None, icon_data=data.get("icon_data") or None, report=report)
+                if data.get("use_defaults") and defaults.has_any():
+                    defaults.apply_to_instance(inst["id"], backup=False)
+                if data.get("presets"):
+                    presets.install(inst["id"], data["presets"], report)
+                return {"instance": inst["id"]}
+            return {"instance": None, "task": self._tasks.start(f"Creating {data.get('name', '')}", job)}
         inst = instances.create_instance(
             name=data.get("name", ""),
             mc_version=data.get("mc_version"),
@@ -205,6 +239,85 @@ class Api:
         return self._tasks.start(f"Installing {title}",
                                  lambda report: content.install(instance_id, content_type, [project_id], report))
 
+    # ---------- Modrinth project pages ----------
+
+    @api_call
+    def project_page(self, project_id, instance_id):
+        """Everything for a project's page, plus whether it's installed here."""
+        project = modrinth.get_project(project_id)
+        members = modrinth.get_members(project["id"])
+        organization = None
+        if project.get("organization"):
+            try:
+                organization = modrinth.get_organization(project["organization"])
+            except OSError:
+                pass
+        content_type = project.get("project_type")
+        installed = None
+        if content_type in content.TYPES:
+            item = next((i for i in content.installed_items(instance_id, content_type)
+                         if i["project_id"] == project["id"]), None)
+            if item:
+                installed = {"version_id": item["version_id"], "version_number": item["version_number"],
+                             "file": item["file"], "enabled": item["enabled"]}
+        elif content_type == "modpack":
+            pack = instances.get_instance(instance_id).get("modpack") or {}
+            if pack.get("project_id") == project["id"]:
+                record = modpack.load_record(instance_id) or {}
+                installed = {"version_id": record.get("version_id"), "version_number": pack.get("version")}
+        return {
+            "project": project,
+            "members": [{"username": m["user"]["username"], "avatar_url": m["user"].get("avatar_url"),
+                         "role": m.get("role")} for m in members],
+            "organization": {"name": organization["name"], "icon_url": organization.get("icon_url")}
+                            if organization else None,
+            "installed": installed,
+            "supported": content_type in content.TYPES or content_type == "modpack",
+        }
+
+    @api_call
+    def project_versions(self, project_id, instance_id):
+        """Every version of a project, marked with whether it fits this instance."""
+        info = instances.get_instance(instance_id)
+        loaders = set(modrinth.loaders_for(info["loader"]))
+        result = []
+        for v in modrinth.all_versions(project_id):
+            file = modrinth.primary_file(v) or {}
+            fits_loader = info["loader"] == "vanilla" or bool(loaders & set(v.get("loaders", []))) \
+                or not set(v.get("loaders", [])) & {"fabric", "quilt", "forge", "neoforge"}
+            result.append({
+                "id": v["id"], "name": v.get("name"), "version_number": v.get("version_number"),
+                "version_type": v.get("version_type"), "game_versions": v.get("game_versions", []),
+                "loaders": v.get("loaders", []), "date_published": v.get("date_published"),
+                "downloads": v.get("downloads", 0), "file_name": file.get("filename"), "size": file.get("size"),
+                "fits": info["mc_version"] in v.get("game_versions", []) and fits_loader,
+            })
+        return result
+
+    @api_call
+    def version_changelogs(self, version_ids):
+        return {v["id"]: v.get("changelog") or "" for v in modrinth.get_versions(version_ids)}
+
+    @api_call
+    def install_version(self, instance_id, project_id, version_id, title):
+        """Install (or switch to) one exact version, in the background."""
+        content_type = modrinth.get_project(project_id).get("project_type")
+        if content_type == "modpack":
+            version = modrinth.get_version(version_id)
+            job = lambda report: modpack.install_from_modrinth(instance_id, project_id, report, version)
+        elif content_type in content.TYPES:
+            job = lambda report: updates.install_version(instance_id, content_type, version_id, report)
+        else:
+            raise ValueError(f"TuffLauncher can't install {content_type}s yet")
+        return self._tasks.start(f"Installing {title}", job)
+
+    @api_call
+    def open_url(self, url):
+        """Open a link in your normal web browser, never inside TuffLauncher."""
+        if not str(url).startswith(("https://", "http://")):
+            raise ValueError("Only web links can be opened")
+        webbrowser.open(url)
+
     # ---------- updates ----------
 
     @api_call
@@ -327,7 +440,13 @@ class Api:
 
     @staticmethod
     def _launch_job(report, instance_id, server, world):
-        """Make sure Prism is ready, then hand the launch over to it."""
+        """Make sure the launcher is ready, then hand the launch over to it."""
+        if settings.backend() == "modrinth":
+            if not modrinth_app.is_installed():
+                modrinth_app.install(on_progress=lambda f: report("Downloading the Modrinth App…", f))
+            report("Starting the Modrinth App…", 1)
+            modrinth_app.launch(instance_id, server=server, world=world)
+            return {"instance": instance_id}
         report("Getting Prism Launcher ready…")
         prism.ensure_ready(on_progress=lambda f: report("Downloading Prism Launcher…", f))
         report("Starting Prism…", 1)
@@ -340,6 +459,12 @@ class Api:
 
     @staticmethod
     def _sign_in_job(report):
+        if settings.backend() == "modrinth":
+            if not modrinth_app.is_installed():
+                modrinth_app.install(on_progress=lambda f: report("Downloading the Modrinth App…", f))
+            report("Opening the Modrinth App. Sign in there…", 1)
+            modrinth_app.open_window()
+            return
         prism.ensure_ready(on_progress=lambda f: report("Downloading Prism Launcher…", f))
         report("Opening Prism's sign-in window…", 1)
         prism.open_window()

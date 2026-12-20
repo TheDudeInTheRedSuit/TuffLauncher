@@ -236,11 +236,14 @@ def _choose_version(content_type: str, project_id: str, pinned_version_id: str |
     return modrinth.best_version(project_id, mc, loader if content_type == "mod" else None)
 
 
-def _plan(instance_id: str, content_type: str, project_ids: list[str], strict: bool):
+def _plan(instance_id: str, content_type: str, project_ids: list[str], strict: bool,
+          chosen: dict[str, dict] | None = None):
     """Work out every version to download: the chosen projects plus (for
     mods) their required dependencies, and theirs, skipping anything already
     installed. strict=True (one project picked in Browse) turns problems into
     errors; strict=False (a preset) skips them and reports them instead.
+    chosen maps a project id to an exact version the player picked; it's
+    used as-is, even if Modrinth doesn't list it for this Minecraft version.
     Returns (versions to install, ids of projects with no compatible version)."""
     info = instances.get_instance(instance_id)
     mc, loader = info["mc_version"], info["loader"]
@@ -258,7 +261,7 @@ def _plan(instance_id: str, content_type: str, project_ids: list[str], strict: b
         pid, pinned = queue.pop(0)
         if pid in planned or pid in already or pid in missing:
             continue
-        version = _choose_version(content_type, pid, pinned, mc, loader)
+        version = (chosen or {}).get(pid) or _choose_version(content_type, pid, pinned, mc, loader)
         if version is None:
             if strict and pid in project_ids:
                 where = f"{info['loader_name']} {mc}" if content_type == "mod" else f"Minecraft {mc}"
@@ -272,9 +275,10 @@ def _plan(instance_id: str, content_type: str, project_ids: list[str], strict: b
 
 
 def install(instance_id: str, content_type: str, project_ids: list[str],
-            report=lambda message, fraction=None: None, strict: bool = True) -> dict:
+            report=lambda message, fraction=None: None, strict: bool = True,
+            chosen: dict[str, dict] | None = None) -> dict:
     report("Working out dependencies…")
-    to_install, missing = _plan(instance_id, content_type, project_ids, strict)
+    to_install, missing = _plan(instance_id, content_type, project_ids, strict, chosen)
 
     projects = {p["id"]: p for p in modrinth.get_projects([v["project_id"] for v in to_install] + missing)}
     folder = content_dir(instance_id, content_type)

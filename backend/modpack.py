@@ -199,20 +199,22 @@ def install_into(instance_id: str, mrpack: Path, report, source: dict | None = N
     """Make this instance match the modpack: versions, files and overrides."""
     index = read_index(mrpack)
     mc, loader, loader_version = pack_versions(index)
-    game = instances.game_dir(instance_id)
-    game.mkdir(parents=True, exist_ok=True)
     record = load_record(instance_id)
+    turned_off = _turned_off_projects(instance_id, record)
 
     report("Preparing…")
     source = source or _identify(mrpack)
+    # Versions first. On the Modrinth App this can move the instance into a
+    # new folder (with a new id), so everything after uses the returned id.
+    instance_id = instances.write_components(instance_id, mc, loader, loader_version, report)
+    game = instances.game_dir(instance_id)
+    game.mkdir(parents=True, exist_ok=True)
+
     files = _files_to_download(index, game)
-    turned_off = _turned_off_projects(instance_id, record)
     if record:
         _remove_old_pack_files(game, record, keep={entry["path"] for entry, _ in files})
     else:
         _back_up_mods(instance_id, game)
-
-    instances.write_components(instance_id, mc, loader, loader_version)
     _download_all(files, report)
 
     report("Copying configs…", 0.95)
@@ -240,13 +242,16 @@ def create_from_file(mrpack: Path, report) -> str:
     """A brand new instance from a .mrpack file. Returns the instance id."""
     index = read_index(mrpack)
     mc, loader, loader_version = pack_versions(index)
-    created = instances.create_instance(index.get("name") or mrpack.stem, mc, loader, loader_version)
+    created = instances.create_instance(index.get("name") or mrpack.stem, mc, loader, loader_version,
+                                        report=report)
     try:
-        install_into(created["id"], mrpack, report)
+        return install_into(created["id"], mrpack, report)["instance"]
     except Exception:
-        instances.delete_instance(created["id"])  # don't leave half an instance behind
+        try:
+            instances.delete_instance(created["id"])  # don't leave half an instance behind
+        except Exception:
+            pass  # (the Modrinth App only allows deleting while it's closed)
         raise
-    return created["id"]
 
 
 def download_from_modrinth(project_id: str, report, version: dict | None = None) -> tuple[Path, dict]:
@@ -275,7 +280,7 @@ def install_from_modrinth(instance_id: str, project_id: str, report, version: di
         try:
             icon = modrinth.get_project(project_id).get("icon_url")
             if icon:
-                instances.set_icon_from_url(instance_id, icon)
+                instances.set_icon_from_url(result["instance"], icon)
         except OSError:
             pass  # a missing picture isn't worth failing the install over
         return result

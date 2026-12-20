@@ -181,7 +181,19 @@ def _install_new_dependencies(instance_id: str, mod_versions: list[dict], report
 
 
 def _new_result() -> dict:
-    return {"pack": None, "mc_version": None, "updated": [], "disabled": [], "failed": [], "added": []}
+    return {"pack": None, "mc_version": None, "updated": [], "disabled": [], "failed": [], "added": [],
+            "instance": None}
+
+
+def _rebase(plan: dict, old_game, new_game) -> None:
+    """On the Modrinth App, changing versions moves the instance to a new
+    folder. Point the plan's files at their new place."""
+    if old_game == new_game:
+        return
+    for key in ("update", "disable", "unknown"):
+        for entry in plan.get(key, []):
+            item = entry[0] if isinstance(entry, tuple) else entry
+            item["path"] = new_game / item["path"].relative_to(old_game)
 
 
 def _apply(instance_id: str, plan: dict, backup: _Backup, result: dict, report) -> None:
@@ -243,7 +255,7 @@ def update_all(instance_id: str, report) -> dict:
         report("Checking for a new version of the modpack…")
         newer = _newer_pack(pack, info["mc_version"])
         if newer:
-            modpack.install_from_modrinth(instance_id, pack["project_id"], report, newer)
+            instance_id = modpack.install_from_modrinth(instance_id, pack["project_id"], report, newer)["instance"]
             result["pack"] = f"{pack['name']} {newer.get('version_number')}"
             pack = _pack(instance_id)
 
@@ -252,6 +264,7 @@ def update_all(instance_id: str, report) -> dict:
     plan = {"update": _file_updates(instance_id, _added_by_you(instance_id, pack))}
     _apply(instance_id, plan, backup, result, report)
     report("Done", 1)
+    result["instance"] = instance_id
     return result
 
 
@@ -305,18 +318,54 @@ def change_version(instance_id: str, new_mc: str, report) -> dict:
     result = _new_result()
     result["mc_version"] = new_mc
 
-    # Keep a copy of the old version list too, in case you want to go back.
-    backup = _Backup(instance_id, f"before-{new_mc}")
-    backup.folder = instances.backup_folder(instance_id, f"before-{new_mc}")
-    shutil.copyfile(instances.instance_dir(instance_id) / "mmc-pack.json", backup.folder / "mmc-pack.json")
-
+    old_game = instances.game_dir(instance_id)
     if plan["pack"]:
         # Installing the pack version for new_mc sets the Minecraft and loader versions.
-        modpack.install_from_modrinth(instance_id, plan["pack"]["project_id"], report, plan["pack_version"])
+        installed = modpack.install_from_modrinth(instance_id, plan["pack"]["project_id"], report, plan["pack_version"])
+        instance_id = installed["instance"]
         result["pack"] = f"{plan['pack']['name']} {plan['pack_version'].get('version_number')}"
     else:
-        instances.write_components(instance_id, new_mc, info["loader"], plan["loader_version"])
+        # Keep a copy of Prism's old version list too, in case you want to go back.
+        pack_file = instances.instance_dir(instance_id) / "mmc-pack.json"
+        if pack_file.exists():
+            folder = instances.backup_folder(instance_id, f"before-{new_mc}")
+            shutil.copyfile(pack_file, folder / "mmc-pack.json")
+        instance_id = instances.write_components(instance_id, new_mc, info["loader"], plan["loader_version"], report)
 
+    _rebase(plan, old_game, instances.game_dir(instance_id))
+    backup = _Backup(instance_id, f"before-{new_mc}")
     _apply(instance_id, plan, backup, result, report)
+    result["instance"] = instance_id
+    report("Done", 1)
+    return result
+
+
+# ---------- picking an exact version ----------
+
+def install_version(instance_id: str, content_type: str, version_id: str, report) -> dict:
+    """Install one exact version of a project. If the project is already in
+    the instance, swap the installed file for this version (switching
+    versions); otherwise install it fresh, with its dependencies."""
+    report("Getting version details…")
+    version = modrinth.get_version(version_id)
+    installed = next((i for i in content.installed_items(instance_id, content_type)
+                      if i["project_id"] == version["project_id"]), None)
+    result = {"version": version.get("version_number"), "switched": False, "added": []}
+
+    if installed is None:
+        done = content.install(instance_id, content_type, [version["project_id"]], report,
+                               chosen={version["project_id"]: version})
+        result["added"] = done["installed"][1:]  # the first one is the project itself
+        result["title"] = done["installed"][0] if done["installed"] else None
+        return result
+
+    result["title"] = installed["title"]
+    if installed["version_id"] == version_id:
+        return result  # already on that version
+    report(f"Switching {installed['title']} to {version.get('version_number')}…")
+    _replace(instance_id, installed, version, _Backup(instance_id, "before-switch"))
+    result["switched"] = True
+    if content_type == "mod":
+        result["added"] = _install_new_dependencies(instance_id, [version], report)
     report("Done", 1)
     return result
